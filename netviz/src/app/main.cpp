@@ -1,11 +1,3 @@
-// main.cpp - NetViz 3D entry point.
-//   netviz [dataset.txt]                 open a dataset
-//   netviz --synthetic N [seed]          generate a synthetic network  (e.g. 100000)
-//
-// Usage notes:
-//   The window opens at 1600×900 (resizable).  MSAA 4× is requested for anti-aliasing.
-//   VSYNC is on.  The Esc key clears the selection instead of quitting — use Alt+F4 or
-//   close the window normally to exit.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

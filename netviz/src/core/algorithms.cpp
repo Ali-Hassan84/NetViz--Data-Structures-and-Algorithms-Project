@@ -3,50 +3,82 @@
 #include "int_queue.h"
 #include "min_heap.h"
 
-// ---------------------------------------------------------------- BFS
+// =============================================================================
+// BFS limited to k hops
+// =============================================================================
+//
+// hop[i] = shortest number of edges from the start node to node i.
+//         -1 means "not reached yet".
+//
+// The queue is a simple array. Because every node is added at most once,
+// its capacity only needs to be the total number of nodes.
+//
+// A node is only expanded while its hop count is less than k. This stops the
+// search after k layers. A negative k means "no limit".
+
 KHopResult BfsKHop(const Graph& g, const Node* start, int k, Direction dir) {
-    KHopResult r;
-    int n = g.nodes.size;
-    if (!start || n == 0) return r;
+    KHopResult result;
+    int nodeCount = g.nodes.size;
+    if (start == nullptr || nodeCount == 0) return result;
 
-    int* hop = static_cast<int*>(std::malloc(sizeof(int) * n));
-    for (int i = 0; i < n; ++i) hop[i] = -1;
+    int* hop = static_cast<int*>(std::malloc(sizeof(int) * nodeCount));
+    for (int i = 0; i < nodeCount; ++i) hop[i] = -1;
 
-    IntQueue q;
-    IntQueueInit(q, n);                    // the queue buffer doubles as the BFS visit order
+    IntQueue queue;
+    IntQueueInit(queue, nodeCount);
+
+    // The start node is at distance 0 from itself.
     hop[start->index] = 0;
-    IntQueuePush(q, start->index);
+    IntQueuePush(queue, start->index);
 
-    while (!IntQueueEmpty(q)) {
-        int ui = IntQueuePop(q);
-        const Node* u = g.nodes.data[ui];
-        int h = hop[ui];
-        if (k >= 0 && h >= k) continue;    // reached the hop limit: do not expand further
+    while (!IntQueueEmpty(queue)) {
+        int currentIndex = IntQueuePop(queue);
+        const Node* current = g.nodes.data[currentIndex];
+        int currentHop = hop[currentIndex];
+
+        // We reached the hop limit, so do not add another layer.
+        if (k >= 0 && currentHop >= k) continue;
+
+        int nextHop = currentHop + 1;
+
+        // Follow arcs leaving "current".
         if (dir != DIR_IN) {
-            for (int i = 0; i < u->out.size; ++i) {
-                int vi = u->out.data[i].to->index;
-                if (hop[vi] < 0) { hop[vi] = h + 1; IntQueuePush(q, vi); }
+            for (int i = 0; i < current->out.size; ++i) {
+                int neighborIndex = current->out.data[i].to->index;
+                if (hop[neighborIndex] == -1) {
+                    hop[neighborIndex] = nextHop;
+                    IntQueuePush(queue, neighborIndex);
+                }
             }
         }
+
+        // Follow arcs entering "current".
         if (dir != DIR_OUT) {
-            for (int i = 0; i < u->in.size; ++i) {
-                int vi = u->in.data[i]->index;
-                if (hop[vi] < 0) { hop[vi] = h + 1; IntQueuePush(q, vi); }
+            for (int i = 0; i < current->in.size; ++i) {
+                int neighborIndex = current->in.data[i]->index;
+                if (hop[neighborIndex] == -1) {
+                    hop[neighborIndex] = nextHop;
+                    IntQueuePush(queue, neighborIndex);
+                }
             }
         }
     }
 
-    r.count = q.tail;
-    r.nodes = static_cast<int*>(std::malloc(sizeof(int) * r.count));
-    r.hops  = static_cast<int*>(std::malloc(sizeof(int) * r.count));
-    for (int i = 0; i < r.count; ++i) {
-        r.nodes[i] = q.data[i];
-        r.hops[i]  = hop[q.data[i]];
-        if (r.hops[i] > r.maxHop) r.maxHop = r.hops[i];
+    // Every node pushed into the queue is part of the result, in BFS order.
+    result.count = queue.tail;
+    result.nodes = static_cast<int*>(std::malloc(sizeof(int) * result.count));
+    result.hops = static_cast<int*>(std::malloc(sizeof(int) * result.count));
+
+    for (int i = 0; i < result.count; ++i) {
+        int nodeIndex = queue.data[i];
+        result.nodes[i] = nodeIndex;
+        result.hops[i] = hop[nodeIndex];
+        if (result.hops[i] > result.maxHop) result.maxHop = result.hops[i];
     }
-    IntQueueFree(q);
+
+    IntQueueFree(queue);
     std::free(hop);
-    return r;
+    return result;
 }
 
 void KHopFree(KHopResult& r) {
@@ -55,58 +87,96 @@ void KHopFree(KHopResult& r) {
     r = KHopResult();
 }
 
-// ---------------------------------------------------------------- Dijkstra
-PathResult DijkstraShortestPath(const Graph& g, const Node* src, const Node* dst) {
-    PathResult res;
-    int n = g.nodes.size;
-    if (!src || !dst || n == 0) return res;
+// =============================================================================
+// Dijkstra's shortest path
+// =============================================================================
+//
+// dist[i]     = best known total latency from src to node i
+// previous[i] = node just before i on that best route (-1 for none)
+// settled[i]  = 1 once node i has the final shortest distance
+//
+// The min-heap stores (distance, node). When a shorter route to a node is
+// found, a new heap entry is added. The older, longer entry is left in the
+// heap and ignored when it eventually pops out ("lazy deletion").
 
-    double* dist = static_cast<double*>(std::malloc(sizeof(double) * n));
-    int*    prev = static_cast<int*>(std::malloc(sizeof(int) * n));
-    char*   done = static_cast<char*>(std::calloc(n, 1));
-    for (int i = 0; i < n; ++i) { dist[i] = DBL_MAX; prev[i] = -1; }
+static int* CopyPathFromPrevious(const int* previous, int target, int* outLength) {
+    // First count how many nodes are on the path.
+    int length = 1;
+    for (int at = target; previous[at] != -1; at = previous[at]) {
+        ++length;
+    }
+
+    // Build the path backwards, starting from the target.
+    int* path = static_cast<int*>(std::malloc(sizeof(int) * length));
+    int position = length - 1;
+    for (int at = target; at != -1; at = previous[at]) {
+        path[position] = at;
+        position--;
+    }
+
+    *outLength = length;
+    return path;
+}
+
+PathResult DijkstraShortestPath(const Graph& g, const Node* src, const Node* dst) {
+    PathResult result;
+    int nodeCount = g.nodes.size;
+    if (src == nullptr || dst == nullptr || nodeCount == 0) return result;
+
+    double* dist = static_cast<double*>(std::malloc(sizeof(double) * nodeCount));
+    int* previous = static_cast<int*>(std::malloc(sizeof(int) * nodeCount));
+    char* settled = static_cast<char*>(std::calloc(nodeCount, 1));
+
+    for (int i = 0; i < nodeCount; ++i) {
+        dist[i] = DBL_MAX;                    // no route found yet
+        previous[i] = -1;
+    }
 
     MinHeap heap;
     dist[src->index] = 0.0;
     MinHeapPush(heap, 0.0, src->index);
 
     while (!MinHeapEmpty(heap)) {
-        HeapItem top = MinHeapPop(heap);
-        int ui = top.value;
-        if (done[ui]) continue;            // stale heap entry (a shorter one was handled already)
-        done[ui] = 1;
-        res.settled++;
-        if (ui == dst->index) break;       // target finalised: its distance can no longer improve
+        HeapItem smallest = MinHeapPop(heap);
+        int currentIndex = smallest.value;
 
-        const Node* u = g.nodes.data[ui];
-        for (int i = 0; i < u->out.size; ++i) {
-            const Edge& e = u->out.data[i];
-            int vi = e.to->index;
-            if (done[vi]) continue;
-            double nd = dist[ui] + e.weight;
-            if (nd < dist[vi]) {
-                dist[vi] = nd;
-                prev[vi] = ui;
-                MinHeapPush(heap, nd, vi);
+        // An old heap entry for a node that is already settled is stale.
+        if (settled[currentIndex]) continue;
+
+        settled[currentIndex] = 1;
+        result.settled++;
+
+        // Once the target is settled, its distance cannot improve.
+        if (currentIndex == dst->index) break;
+
+        const Node* current = g.nodes.data[currentIndex];
+
+        for (int i = 0; i < current->out.size; ++i) {
+            const Edge& edge = current->out.data[i];
+            int nextIndex = edge.to->index;
+
+            if (settled[nextIndex]) continue;
+
+            double newDistance = dist[currentIndex] + edge.weight;
+            if (newDistance < dist[nextIndex]) {
+                dist[nextIndex] = newDistance;
+                previous[nextIndex] = currentIndex;
+                MinHeapPush(heap, newDistance, nextIndex);
             }
         }
     }
 
-    if (done[dst->index]) {
-        res.found = true;
-        res.totalWeight = dist[dst->index];
-        int len = 0;
-        for (int v = dst->index; v != -1; v = prev[v]) ++len;
-        res.length = len;
-        res.nodes = static_cast<int*>(std::malloc(sizeof(int) * len));
-        int pos = len - 1;
-        for (int v = dst->index; v != -1; v = prev[v]) res.nodes[pos--] = v;   // fill backwards
+    if (settled[dst->index]) {
+        result.found = true;
+        result.totalWeight = dist[dst->index];
+        result.nodes = CopyPathFromPrevious(previous, dst->index, &result.length);
     }
+
     MinHeapFree(heap);
     std::free(dist);
-    std::free(prev);
-    std::free(done);
-    return res;
+    std::free(previous);
+    std::free(settled);
+    return result;
 }
 
 void PathFree(PathResult& p) {
@@ -114,42 +184,73 @@ void PathFree(PathResult& p) {
     p = PathResult();
 }
 
-// ---------------------------------------------------------------- components
+// =============================================================================
+// Weakly connected components
+// =============================================================================
+//
+// Two nodes are in the same component if a path exists between them when arc
+// direction is ignored. That is why this BFS follows both out-arcs and in-arcs.
+
 ComponentInfo LabelComponents(Graph& g) {
     ComponentInfo info;
-    int n = g.nodes.size;
-    for (int i = 0; i < n; ++i) g.nodes.data[i]->component = -1;
-    if (n == 0) return info;
+    int nodeCount = g.nodes.size;
 
-    IntQueue q;
-    IntQueueInit(q, n);
-    for (int s = 0; s < n; ++s) {
-        if (g.nodes.data[s]->component >= 0) continue;
-        int id = info.count++;
-        int size = 0;
-        q.head = q.tail = 0;               // reuse the buffer for each component
-        g.nodes.data[s]->component = id;
-        IntQueuePush(q, s);
-        while (!IntQueueEmpty(q)) {
-            const Node* u = g.nodes.data[IntQueuePop(q)];
-            ++size;
-            for (int i = 0; i < u->out.size; ++i) {
-                Node* v = u->out.data[i].to;
-                if (v->component < 0) { v->component = id; IntQueuePush(q, v->index); }
+    for (int i = 0; i < nodeCount; ++i) {
+        g.nodes.data[i]->component = -1;
+    }
+    if (nodeCount == 0) return info;
+
+    IntQueue queue;
+    IntQueueInit(queue, nodeCount);
+
+    for (int startIndex = 0; startIndex < nodeCount; ++startIndex) {
+        if (g.nodes.data[startIndex]->component >= 0) continue;
+
+        int componentId = info.count;
+        info.count++;
+        int componentSize = 0;
+
+        // Reuse the same queue array for each component by resetting the ends.
+        queue.head = 0;
+        queue.tail = 0;
+
+        g.nodes.data[startIndex]->component = componentId;
+        IntQueuePush(queue, startIndex);
+
+        while (!IntQueueEmpty(queue)) {
+            int currentIndex = IntQueuePop(queue);
+            const Node* current = g.nodes.data[currentIndex];
+            componentSize++;
+
+            // Follow outgoing arcs.
+            for (int i = 0; i < current->out.size; ++i) {
+                Node* next = current->out.data[i].to;
+                if (next->component < 0) {
+                    next->component = componentId;
+                    IntQueuePush(queue, next->index);
+                }
             }
-            for (int i = 0; i < u->in.size; ++i) {
-                Node* v = u->in.data[i];
-                if (v->component < 0) { v->component = id; IntQueuePush(q, v->index); }
+
+            // Follow incoming arcs as well, so direction does not matter.
+            for (int i = 0; i < current->in.size; ++i) {
+                Node* next = current->in.data[i];
+                if (next->component < 0) {
+                    next->component = componentId;
+                    IntQueuePush(queue, next->index);
+                }
             }
         }
-        DynArrayPush(info.sizes, size);
-        if (size > info.largest) info.largest = size;
+
+        DynArrayPush(info.sizes, componentSize);
+        if (componentSize > info.largest) info.largest = componentSize;
     }
-    IntQueueFree(q);
+
+    IntQueueFree(queue);
     return info;
 }
 
 void ComponentInfoFree(ComponentInfo& c) {
     DynArrayFree(c.sizes);
-    c.count = c.largest = 0;
+    c.count = 0;
+    c.largest = 0;
 }

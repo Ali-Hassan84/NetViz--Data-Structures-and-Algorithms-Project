@@ -1,36 +1,34 @@
-// renderer.cpp - NetViz 3D scene renderer.
-// Improvements: multi-layer glow for selected nodes, clean high-res sphere mesh,
-// per-node colour palette, anti-aliased edges, sharp labels.
+// renderer.cpp - draws the 3D scene: nodes, connections, routes and labels.
 #include "renderer.h"
 #include <cmath>
 #include "raymath.h"
 #include "rlgl.h"
 
-// -------------------------------------------------------------------------------------
-// Colour palette  (all colours in one place, easy to adjust)
-// -------------------------------------------------------------------------------------
 namespace {
 
-const Color kBg          = { 255, 255, 255, 255 }; // scene background — white
+// -----------------------------------------------------------------------------
+// Colours (all scene colours are defined here)
+// -----------------------------------------------------------------------------
 
-// Node base colours
-const Color kNodeBase    = {  60, 120, 200, 255 }; // normal node: medium blue (visible on white)
-const Color kNodeDim     = { 205, 210, 218, 255 }; // dimmed when something is selected (light grey)
+// Normal nodes and arcs
+const Color kNodeBase = {  60, 120, 200, 255 };   // blue
+const Color kNodeDim  = { 205, 210, 218, 255 };   // light grey while something is selected
+const Color kEdgeBase = {  25,  65, 145, 200 };   // dark blue
+const Color kEdgeDim  = { 210, 214, 220,  90 };   // light grey while something is selected
 
-// Edge colours
-const Color kEdgeBase    = {  25,  65, 145, 200 }; // normal edge: dark blue (visible on white)
-const Color kEdgeDim     = { 210, 214, 220,  90 }; // dimmed edge: light grey
+// Selection and route colours (these match the panels in ui.cpp)
+const Color kSourceCol = { 220,  30,  30, 255 };  // selected A: red
+const Color kTargetCol = { 240,  70, 190, 255 };  // selected B: magenta
+const Color kPathCol   = {  20, 180,  80, 255 };  // shortest path: green
 
-// Selection / path colours  (matches UI palette in ui.cpp)
-const Color kSourceCol   = { 220,  30,  30, 255 }; // selected A  — bright red
-const Color kTargetCol   = { 240,  70, 190, 255 }; // selected B  — magenta/pink
-const Color kPathCol     = {  20, 180,  80, 255 }; // shortest path — green
+// -----------------------------------------------------------------------------
+// GLSL shaders
+// -----------------------------------------------------------------------------
+//
+// The sphere shader adds a key light, a soft rim, and a small white highlight.
+// The glow shader draws an oversized sphere with an additive, fading halo.
+// These strings are kept unchanged so the rendered image stays identical.
 
-// -------------------------------------------------------------------------------------
-// GLSL shaders — lit sphere (key light + rim + specular) with glow pass support
-// -------------------------------------------------------------------------------------
-
-// --- Standard lit sphere (used for every node) ---
 const char* kVertSphere =
     "#version 330\n"
     "in vec3 vertexPosition;\n"
@@ -55,17 +53,16 @@ const char* kFragSphere =
     "void main() {\n"
     "    vec3 N   = normalize(fragNormal);\n"
     "    vec3 V   = normalize(viewPos - fragPos);\n"
-    "    vec3 L   = normalize(V + vec3(-0.5, 0.75, 0.3));\n"   // key light above-left
+    "    vec3 L   = normalize(V + vec3(-0.5, 0.75, 0.3));\n"
     "    float diff = max(dot(N, L), 0.0);\n"
-    "    float rim  = pow(1.0 - max(dot(N, V), 0.0), 2.5);\n"  // softer rim
-    "    float spec = pow(max(dot(N, normalize(L + V)), 0.0), 60.0) * 0.45;\n" // tight specular
+    "    float rim  = pow(1.0 - max(dot(N, V), 0.0), 2.5);\n"
+    "    float spec = pow(max(dot(N, normalize(L + V)), 0.0), 60.0) * 0.45;\n"
     "    vec3 col = colDiffuse.rgb * (0.22 + 0.78 * diff)\n"
-    "             + colDiffuse.rgb * 0.18 * rim\n"             // tinted rim
-    "             + vec3(1.0) * spec;\n"                       // white specular
+    "             + colDiffuse.rgb * 0.18 * rim\n"
+    "             + vec3(1.0) * spec;\n"
     "    finalColor = vec4(col, 1.0);\n"
     "}\n";
 
-// --- Glow / halo pass: an oversized sphere rendered additive, fades with surface angle ---
 const char* kVertGlow =
     "#version 330\n"
     "in vec3 vertexPosition;\n"
@@ -84,70 +81,77 @@ const char* kFragGlow =
     "#version 330\n"
     "in vec3 fragNormal;\n"
     "in vec3 fragPos;\n"
-    "uniform vec4 colDiffuse;\n"  // glow colour (alpha = overall intensity)
+    "uniform vec4 colDiffuse;\n"
     "uniform vec3 viewPos;\n"
     "out vec4 finalColor;\n"
     "void main() {\n"
     "    vec3 V  = normalize(viewPos - fragPos);\n"
-    "    float f = 1.0 - max(dot(fragNormal, V), 0.0);\n"     // Fresnel-like edge factor
-    "    f = pow(f, 1.6);\n"                                   // sharpen the glow ring
+    "    float f = 1.0 - max(dot(fragNormal, V), 0.0);\n"
+    "    f = pow(f, 1.6);\n"
     "    finalColor = vec4(colDiffuse.rgb, colDiffuse.a * f);\n"
     "}\n";
 
-// -------------------------------------------------------------------------------------
-// Helpers
-// -------------------------------------------------------------------------------------
-Vector3 ToRl(Vec3 v) { return Vector3{ v.x, v.y, v.z }; }
+// -----------------------------------------------------------------------------
+// Colour helpers
+// -----------------------------------------------------------------------------
 
-Color Scale(Color c, float f) {
-    auto clamp255 = [](float x) -> unsigned char {
-        return x < 0.f ? 0 : (x > 255.f ? 255 : static_cast<unsigned char>(x));
-    };
-    return Color{ clamp255(c.r * f), clamp255(c.g * f), clamp255(c.b * f), c.a };
+Vector3 ToRaylib(Vec3 v) {
+    return Vector3{ v.x, v.y, v.z };
 }
 
-Color ScaleAlpha(Color c, float a) {
-    return Color{ c.r, c.g, c.b, static_cast<unsigned char>(c.a * a) };
-}
-
-[[maybe_unused]] Color LerpColor(Color a, Color b, float t) {
+Color ScaleAlpha(Color color, float alphaFactor) {
     return Color{
-        static_cast<unsigned char>(a.r + (b.r - a.r) * t),
-        static_cast<unsigned char>(a.g + (b.g - a.g) * t),
-        static_cast<unsigned char>(a.b + (b.b - a.b) * t),
-        255
+        color.r,
+        color.g,
+        color.b,
+        static_cast<unsigned char>(color.a * alphaFactor)
     };
 }
 
-Color ComponentColor(int comp, float sat, float val) {
-    float hue = std::fmod(static_cast<float>(comp) * 137.508f, 360.0f);
-    return ColorFromHSV(hue, sat, val);
+Color BlendColors(Color first, Color second, float amount) {
+    unsigned char r = static_cast<unsigned char>(first.r + (second.r - first.r) * amount);
+    unsigned char g = static_cast<unsigned char>(first.g + (second.g - first.g) * amount);
+    unsigned char b = static_cast<unsigned char>(first.b + (second.b - first.b) * amount);
+    return Color{ r, g, b, 255 };
 }
 
+// Give each connected component its own hue.
+Color ComponentColor(int component, float saturation, float value) {
+    float hue = std::fmod(static_cast<float>(component) * 137.508f, 360.0f);
+    return ColorFromHSV(hue, saturation, value);
+}
+
+// Start node is red. Other hop levels move from dark blue toward deep violet.
 Color HopColor(int hop, int maxHop) {
     if (hop <= 0) return kSourceCol;
-    float t = maxHop > 1 ? static_cast<float>(hop - 1) / static_cast<float>(maxHop - 1) : 0.0f;
-    return ColorFromHSV(220.0f + 55.0f * t, 0.88f, 0.62f);  // dark blue → deep violet
+
+    float t = 0.0f;
+    if (maxHop > 1) t = static_cast<float>(hop - 1) / static_cast<float>(maxHop - 1);
+
+    return ColorFromHSV(220.0f + 55.0f * t, 0.88f, 0.62f);
 }
 
-// -------------------------------------------------------------------------------------
-// Core draw helpers
-// -------------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
+// Drawing helpers
+// -----------------------------------------------------------------------------
 
-// Draw a lit sphere using the custom shader
-void DrawNodeSphere(Renderer& r, Vec3 p, float radius, Color c) {
-    if (r.lit) {
-        r.sphereMat.maps[MATERIAL_MAP_DIFFUSE].color = c;
-        Matrix m = MatrixMultiply(MatrixScale(radius, radius, radius),
-                                  MatrixTranslate(p.x, p.y, p.z));
-        DrawMesh(r.sphere, r.sphereMat, m);
-    } else {
-        DrawSphereEx(ToRl(p), radius, 16, 16, c);
+// Draw a filled sphere, using the lit shader when it is available.
+void DrawNodeSphere(Renderer& r, Vec3 position, float radius, Color color) {
+    if (!r.lit) {
+        DrawSphereEx(ToRaylib(position), radius, 16, 16, color);
+        return;
     }
+
+    r.sphereMat.maps[MATERIAL_MAP_DIFFUSE].color = color;
+
+    Matrix transform = MatrixMultiply(
+        MatrixScale(radius, radius, radius),
+        MatrixTranslate(position.x, position.y, position.z));
+    DrawMesh(r.sphere, r.sphereMat, transform);
 }
 
-// Draw the outer glow halo (additive blend, two layers at different sizes/intensities)
-void DrawGlowHalo(Renderer& r, Vec3 p, float nodeRadius, Color glowCol,
+// Draw two transparent additive spheres around a node to create a soft halo.
+void DrawGlowHalo(Renderer& r, Vec3 position, float nodeRadius, Color glowColor,
                   float scale1, float alpha1,
                   float scale2, float alpha2) {
     if (!r.glowLit) return;
@@ -155,280 +159,426 @@ void DrawGlowHalo(Renderer& r, Vec3 p, float nodeRadius, Color glowCol,
     rlEnableColorBlend();
     rlSetBlendMode(RL_BLEND_ADDITIVE);
 
-    r.glowMat.maps[MATERIAL_MAP_DIFFUSE].color = ScaleAlpha(glowCol, alpha1);
-    Matrix m1 = MatrixMultiply(MatrixScale(nodeRadius * scale1, nodeRadius * scale1, nodeRadius * scale1),
-                               MatrixTranslate(p.x, p.y, p.z));
-    DrawMesh(r.sphere, r.glowMat, m1);
+    // Inner glow layer.
+    r.glowMat.maps[MATERIAL_MAP_DIFFUSE].color = ScaleAlpha(glowColor, alpha1);
+    Matrix innerTransform = MatrixMultiply(
+        MatrixScale(nodeRadius * scale1, nodeRadius * scale1, nodeRadius * scale1),
+        MatrixTranslate(position.x, position.y, position.z));
+    DrawMesh(r.sphere, r.glowMat, innerTransform);
 
-    r.glowMat.maps[MATERIAL_MAP_DIFFUSE].color = ScaleAlpha(glowCol, alpha2);
-    Matrix m2 = MatrixMultiply(MatrixScale(nodeRadius * scale2, nodeRadius * scale2, nodeRadius * scale2),
-                               MatrixTranslate(p.x, p.y, p.z));
-    DrawMesh(r.sphere, r.glowMat, m2);
+    // Outer glow layer.
+    r.glowMat.maps[MATERIAL_MAP_DIFFUSE].color = ScaleAlpha(glowColor, alpha2);
+    Matrix outerTransform = MatrixMultiply(
+        MatrixScale(nodeRadius * scale2, nodeRadius * scale2, nodeRadius * scale2),
+        MatrixTranslate(position.x, position.y, position.z));
+    DrawMesh(r.sphere, r.glowMat, outerTransform);
 
     rlSetBlendMode(RL_BLEND_ALPHA);
 }
 
-// Draw a single directed or undirected arc.
-// Undirected links are stored as two arcs; we draw them once (lower-index end).
-void DrawArcLine(const Node* u, const Edge& e, Color c, float nodeRadius) {
-    if (e.undirectedLink && u->index > e.to->index) return;
-    Vec3 p = u->scene, q = e.to->scene;
-    DrawLine3D(ToRl(p), ToRl(q), c);
-    if (!e.undirectedLink) {
-        Vec3 d = V3Sub(q, p);
-        float len = V3Length(d);
-        float cone = nodeRadius * 2.2f;
-        if (len > cone + nodeRadius * 2.0f) {
-            Vec3 dir = V3Scale(d, 1.0f / len);
-            Vec3 tip  = V3Sub(q, V3Scale(dir, nodeRadius * 1.1f));
-            Vec3 base = V3Sub(tip, V3Scale(dir, cone));
-            DrawCylinderEx(ToRl(base), ToRl(tip), nodeRadius * 0.6f, 0.0f, 7, c);
+// Draw one arc as a line. A directed arc also gets a cone-shaped arrowhead.
+// An undirected link is stored as two arcs, but it is drawn only once: by the
+// endpoint with the smaller node index.
+void DrawArcLine(const Node* from, const Edge& edge, Color color, float nodeRadius) {
+    if (edge.undirectedLink && from->index > edge.to->index) return;
+
+    Vec3 start = from->scene;
+    Vec3 end = edge.to->scene;
+    DrawLine3D(ToRaylib(start), ToRaylib(end), color);
+
+    if (edge.undirectedLink) return;
+
+    Vec3 difference = V3Sub(end, start);
+    float length = V3Length(difference);
+    float coneLength = nodeRadius * 2.2f;
+
+    // Skip the arrowhead when the connection is too short to show it cleanly.
+    if (length <= coneLength + nodeRadius * 2.0f) return;
+
+    Vec3 direction = V3Scale(difference, 1.0f / length);
+    Vec3 tip = V3Sub(end, V3Scale(direction, nodeRadius * 1.1f));
+    Vec3 base = V3Sub(tip, V3Scale(direction, coneLength));
+
+    DrawCylinderEx(ToRaylib(base), ToRaylib(tip),
+                   nodeRadius * 0.6f, 0.0f, 7, color);
+}
+
+// Draw a thick tube for one leg of the shortest path.
+void DrawThickSegment(Vec3 start, Vec3 end, float radius, Color color) {
+    DrawCylinderEx(ToRaylib(start), ToRaylib(end), radius, radius, 8, color);
+}
+
+// -----------------------------------------------------------------------------
+// Whole-graph drawing
+// -----------------------------------------------------------------------------
+
+Color BaseEdgeColor(const AppState& s, bool hasSelection, const Node* node) {
+    if (hasSelection) return kEdgeDim;
+    if (s.colorByComponent) return ComponentColor(node->component, 0.45f, 0.50f);
+    return kEdgeBase;
+}
+
+Color BaseNodeColor(const AppState& s, bool hasSelection, const Node* node) {
+    Color color = s.colorByComponent
+        ? ComponentColor(node->component, 0.70f, 1.0f)
+        : kNodeBase;
+
+    if (!hasSelection) return color;
+
+    if (s.colorByComponent) {
+        return BlendColors(color, Color{ 210, 214, 220, 255 }, 0.78f);
+    }
+    return kNodeDim;
+}
+
+Color LargeNodeColor(const AppState& s, bool hasSelection, const Node* node) {
+    Color color;
+    if (s.colorByComponent) color = ComponentColor(node->component, 0.60f, 0.90f);
+    else                    color = Color{ 80, 130, 200, 200 };
+
+    if (!hasSelection) return color;
+
+    if (s.colorByComponent) {
+        Color blended = BlendColors(color, Color{ 215, 218, 224, 255 }, 0.78f);
+        return ScaleAlpha(blended, 0.60f);
+    }
+    return Color{ 192, 198, 206, 145 };
+}
+
+// Normal mode: draw every connection and every node as full geometry.
+void DrawFullGraph(Renderer& r, const AppState& s, bool hasSelection) {
+    const Graph& graph = s.graph;
+    float nodeRadius = s.nodeRadius;
+
+    // Connections first, so spheres appear on top of the lines.
+    for (int i = 0; i < graph.nodes.size; ++i) {
+        const Node* node = graph.nodes.data[i];
+        Color edgeColor = BaseEdgeColor(s, hasSelection, node);
+
+        for (int j = 0; j < node->out.size; ++j) {
+            DrawArcLine(node, node->out.data[j], edgeColor, nodeRadius);
+        }
+    }
+
+    // Then all nodes that are not part of the highlighted k-hop set.
+    for (int i = 0; i < graph.nodes.size; ++i) {
+        const Node* node = graph.nodes.data[i];
+
+        bool highlighted = hasSelection && s.hopOf != nullptr && s.hopOf[i] >= 0;
+        if (highlighted) continue;
+
+        Color nodeColor = BaseNodeColor(s, hasSelection, node);
+        DrawNodeSphere(r, node->scene, nodeRadius, nodeColor);
+    }
+}
+
+// Large mode: draw every node as a tiny horizontal dash. Full detail is
+// reserved for the active k-hop neighbourhood and route.
+void DrawLargeGraph(const AppState& s, bool hasSelection) {
+    const Graph& graph = s.graph;
+
+    // World-space size that is roughly 1 pixel at this camera distance.
+    float pixelSize = s.cam.distance * 2.0f
+        * std::tan(s.cam.fovyDeg * 0.5f * 3.14159265f / 180.0f)
+        / static_cast<float>(GetScreenHeight());
+
+    Vec3 halfDash = V3Scale(OrbitRight(s.cam), pixelSize * 1.4f);
+
+    for (int i = 0; i < graph.nodes.size; ++i) {
+        const Node* node = graph.nodes.data[i];
+        Color color = LargeNodeColor(s, hasSelection, node);
+
+        Vec3 left = V3Sub(node->scene, halfDash);
+        Vec3 right = V3Add(node->scene, halfDash);
+        DrawLine3D(ToRaylib(left), ToRaylib(right), color);
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Highlighted neighbourhood, route and selected endpoints
+// -----------------------------------------------------------------------------
+
+void DrawKHopNeighborhood(Renderer& r, const AppState& s, float highlightedRadius) {
+    if (s.a == nullptr || s.hopOf == nullptr) return;
+
+    const Graph& graph = s.graph;
+    float nodeRadius = s.nodeRadius;
+
+    int shownCount = s.khop.count;
+    if (shownCount > kMaxHighlightNodes) shownCount = kMaxHighlightNodes;
+
+    int edgeBudget = kMaxHighlightEdges;
+
+    // Highlighted connections first.
+    for (int i = 0; i < shownCount; ++i) {
+        const Node* node = graph.nodes.data[s.khop.nodes[i]];
+
+        for (int j = 0; j < node->out.size && edgeBudget > 0; ++j) {
+            const Edge& edge = node->out.data[j];
+            int nextHop = s.hopOf[edge.to->index];
+
+            if (nextHop < 0) continue;                    // neighbour is outside the set
+
+            int currentHop = s.hopOf[node->index];
+            int hopDifference = nextHop - currentHop;
+
+            // Only connect nodes that are on the same level or adjacent levels.
+            if (hopDifference > 1 || hopDifference < -1) continue;
+
+            int fartherHop = currentHop > nextHop ? currentHop : nextHop;
+            int colorHop = (fartherHop == 0) ? 1 : fartherHop;
+
+            Color edgeColor = HopColor(colorHop, s.khop.maxHop);
+            edgeColor = ScaleAlpha(edgeColor, 0.85f);
+
+            DrawArcLine(node, edge, edgeColor, nodeRadius);
+            edgeBudget--;
+        }
+    }
+
+    // Then the highlighted spheres. Only the hop-1 ring gets a glow halo.
+    for (int i = 0; i < shownCount; ++i) {
+        const Node* node = graph.nodes.data[s.khop.nodes[i]];
+        int hop = s.khop.hops[i];
+
+        Color nodeColor = HopColor(hop, s.khop.maxHop);
+        DrawNodeSphere(r, node->scene, highlightedRadius, nodeColor);
+
+        if (hop == 1) {
+            DrawGlowHalo(r, node->scene, highlightedRadius, nodeColor,
+                         1.9f, 0.28f, 2.8f, 0.12f);
         }
     }
 }
 
-// Thick tube for the shortest-path highlight
-void DrawThickSegment(Vec3 p, Vec3 q, float radius, Color c) {
-    DrawCylinderEx(ToRl(p), ToRl(q), radius, radius, 8, c);
+void DrawShortestPath(Renderer& r, const AppState& s, float highlightedRadius) {
+    if (!s.path.found || s.path.length <= 1) return;
+
+    const Graph& graph = s.graph;
+
+    // Thick green tubes for the path legs.
+    for (int i = 0; i + 1 < s.path.length; ++i) {
+        const Node* first = graph.nodes.data[s.path.nodes[i]];
+        const Node* second = graph.nodes.data[s.path.nodes[i + 1]];
+
+        DrawThickSegment(first->scene, second->scene,
+                         highlightedRadius * 0.32f, kPathCol);
+    }
+
+    // Green spheres and glow for the inner path nodes.
+    for (int i = 1; i + 1 < s.path.length; ++i) {
+        Vec3 position = graph.nodes.data[s.path.nodes[i]]->scene;
+        float pathRadius = highlightedRadius * 1.05f;
+
+        DrawNodeSphere(r, position, pathRadius, kPathCol);
+        DrawGlowHalo(r, position, pathRadius, kPathCol,
+                     1.85f, 0.30f, 2.70f, 0.13f);
+    }
+}
+
+void DrawSelectedEndpoint(Renderer& r, const Node* node, float highlightedRadius, Color color) {
+    float radius = highlightedRadius * 1.55f;
+
+    DrawNodeSphere(r, node->scene, radius, color);
+
+    // Two layers near the sphere plus one wide, faint bloom.
+    DrawGlowHalo(r, node->scene, radius, color, 1.65f, 0.50f, 2.40f, 0.25f);
+    DrawGlowHalo(r, node->scene, radius, color, 3.20f, 0.09f, 0.00f, 0.00f);
+}
+
+// -----------------------------------------------------------------------------
+// Labels (drawn in 2D screen space after the 3D scene)
+// -----------------------------------------------------------------------------
+
+void DrawLabel(const Camera3D& camera, const Node* node, Color textColor, int fontSize,
+               Vec3 cameraPosition, Vec3 cameraForward, bool showGlobe) {
+    Vec3 toNode = V3Sub(node->scene, cameraPosition);
+
+    if (V3Dot(toNode, cameraForward) <= 0.0f) return;              // behind camera
+    if (showGlobe && V3Dot(node->scene, cameraPosition) < 0.0f) return;  // far side of globe
+
+    Vector2 screenPosition = GetWorldToScreen(ToRaylib(node->scene), camera);
+    int screenWidth = GetScreenWidth();
+    int screenHeight = GetScreenHeight();
+
+    // Skip labels well outside the window.
+    if (screenPosition.x < -50 || screenPosition.x > screenWidth + 50 ||
+        screenPosition.y < -50 || screenPosition.y > screenHeight + 50) {
+        return;
+    }
+
+    int textWidth = MeasureText(node->id.c_str(), fontSize);
+    int textX = static_cast<int>(screenPosition.x) - textWidth / 2;
+    int textY = static_cast<int>(screenPosition.y) - fontSize - 12;
+
+    // Light rounded pill behind the ID so it stays readable over the scene.
+    Rectangle background = {
+        static_cast<float>(textX - 5),
+        static_cast<float>(textY - 2),
+        static_cast<float>(textWidth + 10),
+        static_cast<float>(fontSize + 6)
+    };
+    DrawRectangleRounded(background, 0.4f, 4, Color{ 230, 235, 245, 210 });
+
+    DrawText(node->id.c_str(), textX, textY, fontSize, textColor);
 }
 
 }  // namespace
 
-// =====================================================================================
+// =============================================================================
 // Public API
-// =====================================================================================
+// =============================================================================
 
 void RendererInit(Renderer& r) {
-    // High-quality sphere mesh (more segments = rounder look at close zoom)
+    // One high-resolution sphere mesh is reused for every node.
     r.sphere = GenMeshSphere(1.0f, 20, 20);
 
-    // --- Lit sphere material ---
+    // Lit sphere shader and material.
     r.sphereShader = LoadShaderFromMemory(kVertSphere, kFragSphere);
     r.lit = (r.sphereShader.id != 0 && r.sphereShader.id != rlGetShaderIdDefault());
     r.sphereMat = LoadMaterialDefault();
+
     if (r.lit) {
-        r.sphereShader.locs[SHADER_LOC_MATRIX_MODEL] = GetShaderLocation(r.sphereShader, "matModel");
+        r.sphereShader.locs[SHADER_LOC_MATRIX_MODEL] =
+            GetShaderLocation(r.sphereShader, "matModel");
         r.sphereViewPosLoc = GetShaderLocation(r.sphereShader, "viewPos");
         r.sphereMat.shader = r.sphereShader;
     }
 
-    // --- Glow / halo material ---
+    // Glow shader and material.
     r.glowShader = LoadShaderFromMemory(kVertGlow, kFragGlow);
     r.glowLit = (r.glowShader.id != 0 && r.glowShader.id != rlGetShaderIdDefault());
     r.glowMat = LoadMaterialDefault();
+
     if (r.glowLit) {
-        r.glowShader.locs[SHADER_LOC_MATRIX_MODEL] = GetShaderLocation(r.glowShader, "matModel");
+        r.glowShader.locs[SHADER_LOC_MATRIX_MODEL] =
+            GetShaderLocation(r.glowShader, "matModel");
         r.glowViewPosLoc = GetShaderLocation(r.glowShader, "viewPos");
         r.glowMat.shader = r.glowShader;
     }
 }
 
 void RendererShutdown(Renderer& r) {
-    if (r.lit)    UnloadShader(r.sphereShader);
+    if (r.lit) UnloadShader(r.sphereShader);
     if (r.glowLit) UnloadShader(r.glowShader);
-    // Don't free the default shader; raylib owns it.
+
+    // The default shader belongs to raylib, so only forget the pointer.
     r.sphereMat.shader = Shader{ 0, nullptr };
-    r.glowMat.shader   = Shader{ 0, nullptr };
+    r.glowMat.shader = Shader{ 0, nullptr };
+
     MemFree(r.sphereMat.maps);
     MemFree(r.glowMat.maps);
     r.sphereMat.maps = nullptr;
-    r.glowMat.maps   = nullptr;
+    r.glowMat.maps = nullptr;
+
     UnloadMesh(r.sphere);
 }
 
-Camera3D MakeRaylibCamera(const OrbitCamera& c) {
-    Camera3D cam = {};
-    cam.position   = { OrbitPosition(c).x, OrbitPosition(c).y, OrbitPosition(c).z };
-    cam.target     = { c.target.x, c.target.y, c.target.z };
-    cam.up         = { 0.0f, 1.0f, 0.0f };
-    cam.fovy       = c.fovyDeg;
-    cam.projection = CAMERA_PERSPECTIVE;
-    return cam;
+Camera3D MakeRaylibCamera(const OrbitCamera& orbit) {
+    Vec3 position = OrbitPosition(orbit);
+
+    Camera3D camera = {};
+    camera.position = { position.x, position.y, position.z };
+    camera.target = { orbit.target.x, orbit.target.y, orbit.target.z };
+    camera.up = { 0.0f, 1.0f, 0.0f };
+    camera.fovy = orbit.fovyDeg;
+    camera.projection = CAMERA_PERSPECTIVE;
+    return camera;
 }
 
-// =====================================================================================
-// RenderScene
-// =====================================================================================
+// Called between BeginMode3D and EndMode3D.
 void RenderScene(Renderer& r, const AppState& s, const Camera3D& cam) {
-    const Graph& g = s.graph;
-    if (g.nodes.size == 0) return;
+    const Graph& graph = s.graph;
+    if (graph.nodes.size == 0) return;
 
-    const bool  sel = (s.a != nullptr);
-    const float nr  = s.nodeRadius;
-    const float hiR = nr > 0.9f ? nr : 0.9f;  // highlighted nodes are always visible
+    bool hasSelection = (s.a != nullptr);
+    float nodeRadius = s.nodeRadius;
 
-    // Upload camera position to both shaders
-    float vp[3] = { cam.position.x, cam.position.y, cam.position.z };
-    if (r.lit)    SetShaderValue(r.sphereShader, r.sphereViewPosLoc, vp, SHADER_UNIFORM_VEC3);
-    if (r.glowLit) SetShaderValue(r.glowShader,  r.glowViewPosLoc,  vp, SHADER_UNIFORM_VEC3);
+    // Highlighted nodes are never smaller than 0.9, even in huge graphs.
+    float highlightedRadius = (nodeRadius > 0.9f) ? nodeRadius : 0.9f;
 
-    // Globe wireframe (subtle, only for geo datasets)
-    if (g.geo && s.showGlobe)
+    // Both shaders need the camera position for lighting.
+    float viewPosition[3] = { cam.position.x, cam.position.y, cam.position.z };
+    if (r.lit) {
+        SetShaderValue(r.sphereShader, r.sphereViewPosLoc, viewPosition, SHADER_UNIFORM_VEC3);
+    }
+    if (r.glowLit) {
+        SetShaderValue(r.glowShader, r.glowViewPosLoc, viewPosition, SHADER_UNIFORM_VEC3);
+    }
+
+    // Subtle wireframe globe for geographic datasets.
+    if (graph.geo && s.showGlobe) {
         DrawSphereWires({ 0, 0, 0 }, 98.0f, 9, 18, Color{ 180, 200, 230, 180 });
-
-    // ---- 1. Whole graph (full mode) or point-cloud dashes (large mode) ----------------
-    if (!s.largeMode) {
-        // Edges first (behind nodes)
-        for (int i = 0; i < g.nodes.size; ++i) {
-            const Node* u = g.nodes.data[i];
-            Color ec = sel
-                ? kEdgeDim
-                : (s.colorByComponent ? ComponentColor(u->component, 0.45f, 0.5f) : kEdgeBase);
-            for (int j = 0; j < u->out.size; ++j)
-                DrawArcLine(u, u->out.data[j], ec, nr);
-        }
-        // Then nodes
-        for (int i = 0; i < g.nodes.size; ++i) {
-            const Node* u = g.nodes.data[i];
-            if (sel && s.hopOf && s.hopOf[i] >= 0) continue;  // drawn highlighted below
-            Color nc = s.colorByComponent
-                ? ComponentColor(u->component, 0.70f, 1.0f)
-                : kNodeBase;
-            if (sel) nc = s.colorByComponent ? LerpColor(nc, Color{ 210, 214, 220, 255 }, 0.78f) : kNodeDim;
-            DrawNodeSphere(r, u->scene, nr, nc);
-        }
-    } else {
-        // Large mode: each node = a short screen-aligned dash (~2 px)
-        float pxWorld = s.cam.distance * 2.0f
-            * std::tan(s.cam.fovyDeg * 0.5f * 3.14159265f / 180.0f)
-            / static_cast<float>(GetScreenHeight());
-        Vec3 half = V3Scale(OrbitRight(s.cam), pxWorld * 1.4f);
-        for (int i = 0; i < g.nodes.size; ++i) {
-            const Node* u = g.nodes.data[i];
-            Color nc = s.colorByComponent
-                ? ComponentColor(u->component, 0.60f, 0.90f)
-                : Color{ 80, 130, 200, 200 };
-            if (sel) {
-                nc = s.colorByComponent
-                    ? ScaleAlpha(LerpColor(nc, Color{ 215, 218, 224, 255 }, 0.78f), 0.60f)
-                    : Color{ 192, 198, 206, 145 };
-            }
-            DrawLine3D(ToRl(V3Sub(u->scene, half)), ToRl(V3Add(u->scene, half)), nc);
-        }
     }
 
-    // ---- 2. K-hop neighbourhood of A (lit + subtle glow on hop-1 ring) ---------------
-    if (sel && s.hopOf) {
-        const int shown = s.khop.count < kMaxHighlightNodes ? s.khop.count : kMaxHighlightNodes;
-        int edgeBudget  = kMaxHighlightEdges;
+    // 1. Whole graph: full geometry for small graphs, dashes for large ones.
+    if (!s.largeMode) DrawFullGraph(r, s, hasSelection);
+    else              DrawLargeGraph(s, hasSelection);
 
-        // Highlighted edges first
-        for (int i = 0; i < shown; ++i) {
-            const Node* u = g.nodes.data[s.khop.nodes[i]];
-            for (int j = 0; j < u->out.size && edgeBudget > 0; ++j) {
-                const Edge& e = u->out.data[j];
-                int hv = s.hopOf[e.to->index];
-                if (hv < 0) continue;
-                int hu = s.hopOf[u->index];
-                if (hv - hu > 1 || hu - hv > 1) continue;
-                int far = hu > hv ? hu : hv;
-                Color ec = HopColor(far == 0 ? 1 : far, s.khop.maxHop);
-                ec = ScaleAlpha(ec, 0.85f);  // clear dark blue edges in hop set
-                DrawArcLine(u, e, ec, nr);
-                --edgeBudget;
-            }
-        }
+    // 2. k-hop neighbourhood around A.
+    DrawKHopNeighborhood(r, s, highlightedRadius);
 
-        // Highlighted spheres
-        for (int i = 0; i < shown; ++i) {
-            const Node* u = g.nodes.data[s.khop.nodes[i]];
-            Color hc = HopColor(s.khop.hops[i], s.khop.maxHop);
-            DrawNodeSphere(r, u->scene, hiR, hc);
-            // Soft glow only on the immediate (hop-1) ring
-            if (s.khop.hops[i] == 1)
-                DrawGlowHalo(r, u->scene, hiR, hc, 1.9f, 0.28f, 2.8f, 0.12f);
-        }
+    // 3. Shortest route from A to B.
+    DrawShortestPath(r, s, highlightedRadius);
+
+    // 4. Selected endpoints, drawn last so they appear on top.
+    if (s.a != nullptr) {
+        DrawSelectedEndpoint(r, s.a, highlightedRadius, kSourceCol);
     }
-
-    // ---- 3. Shortest path A→B: thick mint-green tubes + glow -----------------------
-    if (s.path.found && s.path.length > 1) {
-        for (int i = 0; i + 1 < s.path.length; ++i) {
-            const Node* u = g.nodes.data[s.path.nodes[i]];
-            const Node* v = g.nodes.data[s.path.nodes[i + 1]];
-            DrawThickSegment(u->scene, v->scene, hiR * 0.32f, kPathCol);
-        }
-        for (int i = 1; i + 1 < s.path.length; ++i) {
-            Vec3 p = g.nodes.data[s.path.nodes[i]]->scene;
-            DrawNodeSphere(r, p, hiR * 1.05f, kPathCol);
-            DrawGlowHalo(r, p, hiR * 1.05f, kPathCol, 1.85f, 0.30f, 2.70f, 0.13f);
-        }
-    }
-
-    // ---- 4. Selected endpoints — bright + strong glow, drawn on top -----------------
-    if (s.a) {
-        const float aR = hiR * 1.55f;
-        DrawNodeSphere(r, s.a->scene, aR, kSourceCol);
-        // Three glow layers: inner halo, outer halo, far soft bloom
-        DrawGlowHalo(r, s.a->scene, aR, kSourceCol, 1.65f, 0.50f, 2.40f, 0.25f);
-        DrawGlowHalo(r, s.a->scene, aR, kSourceCol, 3.20f, 0.09f, 0.f, 0.f);
-    }
-    if (s.b) {
-        const float bR = hiR * 1.55f;
-        DrawNodeSphere(r, s.b->scene, bR, kTargetCol);
-        DrawGlowHalo(r, s.b->scene, bR, kTargetCol, 1.65f, 0.50f, 2.40f, 0.25f);
-        DrawGlowHalo(r, s.b->scene, bR, kTargetCol, 3.20f, 0.09f, 0.f, 0.f);
+    if (s.b != nullptr) {
+        DrawSelectedEndpoint(r, s.b, highlightedRadius, kTargetCol);
     }
 }
 
-// =====================================================================================
-// RenderLabels  — called after EndMode3D (2D screen space)
-// =====================================================================================
-static void DrawLabel(const Camera3D& cam, const Node* n, Color textCol, int size,
-                      Vec3 camPos, Vec3 fwd, bool globe) {
-    Vec3 toNode = V3Sub(n->scene, camPos);
-    if (V3Dot(toNode, fwd) <= 0.0f) return;              // behind camera
-    if (globe && V3Dot(n->scene, camPos) < 0.0f) return; // far side of globe
-
-    Vector2 sp = GetWorldToScreen(ToRl(n->scene), cam);
-    int sw = GetScreenWidth(), sh = GetScreenHeight();
-    if (sp.x < -50 || sp.x > sw + 50 || sp.y < -50 || sp.y > sh + 50) return;
-
-    // Use a slightly larger font size for readability on hi-res displays
-    const int fs = size;
-    int tw = MeasureText(n->id.c_str(), fs);
-    int tx = static_cast<int>(sp.x) - tw / 2;
-    int ty = static_cast<int>(sp.y) - fs - 12;
-
-    // Dark pill background — light grey with slight opacity on white bg
-    DrawRectangleRounded({ static_cast<float>(tx - 5), static_cast<float>(ty - 2),
-                           static_cast<float>(tw + 10), static_cast<float>(fs + 6) },
-                         0.4f, 4, Color{ 230, 235, 245, 210 });
-
-    DrawText(n->id.c_str(), tx, ty, fs, textCol);
-}
-
+// Called after EndMode3D, so labels are drawn in 2D screen space.
 void RenderLabels(const AppState& s, const Camera3D& cam) {
-    const Graph& g = s.graph;
-    if (g.nodes.size == 0) return;
+    const Graph& graph = s.graph;
+    if (graph.nodes.size == 0) return;
 
-    Vec3 camPos = V3(cam.position.x, cam.position.y, cam.position.z);
-    Vec3 fwd    = OrbitForward(s.cam);
-    bool globe  = g.geo && s.showGlobe;
+    Vec3 cameraPosition = V3(cam.position.x, cam.position.y, cam.position.z);
+    Vec3 cameraForward = OrbitForward(s.cam);
+    bool showGlobe = graph.geo && s.showGlobe;
 
-    // All-labels mode (small graphs only, to avoid clutter)
-    if (s.labelsAll && g.nodes.size <= 350) {
-        Color dim = s.a ? Color{  60,  80, 130, 220 } : Color{  40,  60, 110, 230 };
-        for (int i = 0; i < g.nodes.size; ++i)
-            DrawLabel(cam, g.nodes.data[i], dim, 15, camPos, fwd, globe);
+    // In small graphs, label every node.
+    if (s.labelsAll && graph.nodes.size <= 350) {
+        Color dimColor;
+        if (s.a != nullptr) dimColor = Color{ 60, 80, 130, 220 };
+        else                dimColor = Color{ 40, 60, 110, 230 };
+
+        for (int i = 0; i < graph.nodes.size; ++i) {
+            DrawLabel(cam, graph.nodes.data[i], dimColor, 15,
+                      cameraPosition, cameraForward, showGlobe);
+        }
     }
 
-    // K-hop ring labels (hop-1 neighbours of A)
-    if (s.a && s.hopOf) {
+    // Labels for hop-1 neighbours of A, at most 50.
+    if (s.a != nullptr && s.hopOf != nullptr) {
         int drawn = 0;
+
         for (int i = 0; i < s.khop.count && drawn < 50; ++i) {
             if (s.khop.hops[i] > 1) break;
-            DrawLabel(cam, g.nodes.data[s.khop.nodes[i]],
-                      Color{  15,  60, 155, 255 }, 15, camPos, fwd, globe);
-            ++drawn;
+
+            const Node* node = graph.nodes.data[s.khop.nodes[i]];
+            DrawLabel(cam, node, Color{ 15, 60, 155, 255 }, 15,
+                      cameraPosition, cameraForward, showGlobe);
+            drawn++;
         }
     }
 
-    // Shortest-path node labels
-    if (s.path.found)
-        for (int i = 0; i < s.path.length; ++i)
-            DrawLabel(cam, g.nodes.data[s.path.nodes[i]], kPathCol, 16, camPos, fwd, globe);
+    // Labels for every node on the shortest path.
+    if (s.path.found) {
+        for (int i = 0; i < s.path.length; ++i) {
+            const Node* node = graph.nodes.data[s.path.nodes[i]];
+            DrawLabel(cam, node, kPathCol, 16,
+                      cameraPosition, cameraForward, showGlobe);
+        }
+    }
 
-    // Always show selected endpoints' labels (largest font, most prominent)
-    if (s.a) DrawLabel(cam, s.a, kSourceCol, 18, camPos, fwd, globe);
-    if (s.b) DrawLabel(cam, s.b, kTargetCol, 18, camPos, fwd, globe);
+    // Selected endpoints always get the largest labels.
+    if (s.a != nullptr) {
+        DrawLabel(cam, s.a, kSourceCol, 18, cameraPosition, cameraForward, showGlobe);
+    }
+    if (s.b != nullptr) {
+        DrawLabel(cam, s.b, kTargetCol, 18, cameraPosition, cameraForward, showGlobe);
+    }
 }

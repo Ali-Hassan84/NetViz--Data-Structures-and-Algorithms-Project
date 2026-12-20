@@ -12,7 +12,6 @@
     "C:/msys64/ucrt64/include"
   ],
   "C_Cpp.errorSquiggles": "enabled",
-  "terminal.integrated.defaultProfile.windows": "MSYS2 UCRT64",
   "terminal.integrated.profiles.windows": {
     "MSYS2 UCRT64": {
       "path": "C:\\msys64\\ucrt64\\bin\\bash.exe",

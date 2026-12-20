@@ -134,8 +134,9 @@ data/sample_network.txt   illustrative 21-node GEO example
   Never put `std::string` in one.
 * **Scene normalisation.** `Node::pos` = raw file coordinate; `Node::scene` = `(pos -
   center) * scale`, fitted to radius-100 sphere.  Renderer and picking use only `scene`.
-* **Parser** (`ParseDatasetText`): two passes.  Pass 1 handles directives + `NODE` lines
-  and queues `EDGE` lines (token pointers into the mutated buffer); pass 2 resolves edges.
+* **Parser** (`ParseDatasetText`): two passes over a saved copy of the text. Pass 1 handles
+  directives and `NODE` lines; pass 2 reads the same text again and resolves `EDGE` lines
+  after every node exists. No mutated input buffer or token pointers are kept between passes.
   Directives (`DEFAULT_LINK`, `COORDS`) are file-global.
 * **Name clash trap:** raylib defines `Ray`, `Camera`, `Vector3`, `Color` etc.  Core types
   are therefore `PickRay`, `Vec3`, `OrbitCamera`.

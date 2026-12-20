@@ -32,8 +32,14 @@ const Color kAmber     = { 210,  50,  50, 255 };  // RED — selection A + route
 const Color kTargetB   = { 200,  50, 170, 255 };  // matches renderer colour for node B
 const Color kAlert     = { 190,  40,  40, 255 };  // rose-red for real errors only
 
+float LimitToRange(float value, float low, float high) {
+    if (value < low) return low;
+    if (value > high) return high;
+    return value;
+}
+
 Color Alpha(Color c, float a) {
-    c.a = static_cast<unsigned char>(c.a * (a < 0 ? 0 : (a > 1 ? 1 : a)));
+    c.a = static_cast<unsigned char>(c.a * LimitToRange(a, 0.0f, 1.0f));
     return c;
 }
 
@@ -45,6 +51,12 @@ const int   kPad      = 16;     // panel inner padding
 const int   kHeaderH  = 38;     // panel title strip
 const int   kRowH     = 22;     // key / value row
 const float kRadiusPx = 6.0f;   // corner radius in pixels
+
+// Panels may grow with their content, up to this height.
+float MaxPanelHeight(int screenHeight) {
+    float height = static_cast<float>(screenHeight) - 72.0f;
+    return LimitToRange(height, 200.0f, 760.0f);
+}
 
 // -------------------------------------------------------------------------------------
 // Fonts — lazily loaded, one atlas per (face, pixel size) so glyphs are rasterised at
@@ -98,7 +110,9 @@ Font GetFace(int face, int size) {
     const int extra[] = { 0x00B5 /*µ*/, 0x00D7 /*×*/, 0x00B7 /*·*/, 0x2013 /*–*/,
                           0x2014 /*—*/, 0x2026 /*…*/, 0x2190, 0x2191, 0x2192, 0x2193,
                           0x2194 /*← ↑ → ↓ ↔*/, 0x21E7 /*⇧*/, 0x203A /*›*/, 0x25B8 /*▸*/ };
-    for (int e : extra) cps[n++] = e;
+    for (int i = 0; i < int(sizeof(extra) / sizeof(extra[0])); ++i) {
+        cps[n++] = extra[i];
+    }
 
     FontSlot& slot = g_fonts[g_fontCount++];
     slot.face = face;
@@ -196,13 +210,30 @@ void Glass(Rectangle r, float radiusPx, Color fill) {
 }
 
 // Small L-shaped reticle ticks just outside each corner (telemetry framing).
-void Reticles(Rectangle r) {
-    const float o = 4.0f, len = 7.0f;
-    const float l = r.x - o, t = r.y - o, rt = r.x + r.width + o - 1, b = r.y + r.height + o - 1;
-    HLine(l, l + len, t, kReticle);           VLine(l, t, t + len, kReticle);
-    HLine(rt - len + 1, rt + 1, t, kReticle); VLine(rt, t, t + len, kReticle);
-    HLine(l, l + len, b, kReticle);           VLine(l, b - len + 1, b + 1, kReticle);
-    HLine(rt - len + 1, rt + 1, b, kReticle); VLine(rt, b - len + 1, b + 1, kReticle);
+void Reticles(Rectangle panel) {
+    const float offset = 4.0f;
+    const float length = 7.0f;
+
+    const float left = panel.x - offset;
+    const float top = panel.y - offset;
+    const float right = panel.x + panel.width + offset - 1;
+    const float bottom = panel.y + panel.height + offset - 1;
+
+    // Top-left corner
+    HLine(left, left + length, top, kReticle);
+    VLine(left, top, top + length, kReticle);
+
+    // Top-right corner
+    HLine(right - length + 1, right + 1, top, kReticle);
+    VLine(right, top, top + length, kReticle);
+
+    // Bottom-left corner
+    HLine(left, left + length, bottom, kReticle);
+    VLine(left, bottom - length + 1, bottom + 1, kReticle);
+
+    // Bottom-right corner
+    HLine(right - length + 1, right + 1, bottom, kReticle);
+    VLine(right, bottom - length + 1, bottom + 1, kReticle);
 }
 
 // A realistic keycap: dark skirt, lighter face, inner top highlight, hairline edge.
@@ -220,36 +251,54 @@ float Keycap(float x, float y, const char* label, int size = 11) {
 }
 
 // Draws a chord like "Shift+Click" or alternatives like "/,Ctrl+F" as keycaps.
+// Commas separate alternatives ("/" or "Ctrl+F"); plus signs separate keys
+// that should be pressed together.
 float KeyCombo(float x, float y, const char* spec, int size = 11) {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%s", spec);
-    float cx = x;
-    char* alt = buf;
-    bool firstAlt = true;
-    while (alt) {
-        char* nextAlt = std::strchr(alt, ',');
-        if (nextAlt) *nextAlt++ = '\0';
-        if (!firstAlt) {
-            Text(MONO, size, cx + 3, y + 4, kSlateDim, "/");
-            cx += TextW(MONO, size, "/") + 6;
+    std::string alternatives = spec;
+    float currentX = x;
+
+    size_t alternativeStart = 0;
+    bool firstAlternative = true;
+
+    while (alternativeStart <= alternatives.size()) {
+        size_t alternativeEnd = alternatives.find(',', alternativeStart);
+        if (alternativeEnd == std::string::npos) alternativeEnd = alternatives.size();
+
+        std::string alternative = alternatives.substr(
+            alternativeStart, alternativeEnd - alternativeStart);
+
+        if (!firstAlternative) {
+            Text(MONO, size, currentX + 3, y + 4, kSlateDim, "/");
+            currentX += TextW(MONO, size, "/") + 6;
         }
-        firstAlt = false;
-        char* key = alt;
+        firstAlternative = false;
+
+        size_t keyStart = 0;
         bool firstKey = true;
-        while (key) {
-            char* nextKey = std::strchr(key, '+');
-            if (nextKey) *nextKey++ = '\0';
+
+        while (keyStart <= alternative.size()) {
+            size_t keyEnd = alternative.find('+', keyStart);
+            if (keyEnd == std::string::npos) keyEnd = alternative.size();
+
+            std::string key = alternative.substr(keyStart, keyEnd - keyStart);
+
             if (!firstKey) {
-                Text(MONO, size, cx + 2, y + 4, kSlateDim, "+");
-                cx += TextW(MONO, size, "+") + 4;
+                Text(MONO, size, currentX + 2, y + 4, kSlateDim, "+");
+                currentX += TextW(MONO, size, "+") + 4;
             }
             firstKey = false;
-            cx += Keycap(cx, y, key, size) + 2;
-            key = nextKey;
+
+            currentX += Keycap(currentX, y, key.c_str(), size) + 2;
+
+            if (keyEnd == alternative.size()) break;
+            keyStart = keyEnd + 1;
         }
-        alt = nextAlt;
+
+        if (alternativeEnd == alternatives.size()) break;
+        alternativeStart = alternativeEnd + 1;
     }
-    return cx - x;
+
+    return currentX - x;
 }
 
 // Ease a value toward a target with frame-rate independent smoothing.
@@ -380,153 +429,231 @@ void DrawDatasetPanel(const AppState& s, UiRect r) {
 // -------------------------------------------------------------------------------------
 // Selection / route panel (right — minimized to node details, neighbours, timing)
 // -------------------------------------------------------------------------------------
-void DrawSelectionPanel(const AppState& s, UiRect r) {
-    PanelChrome(r, "SELECTION & ROUTE");
-    {
-        char fps[16];
-        std::snprintf(fps, sizeof(fps), "%d", GetFPS());
-        float uw = TextW(MONO, 11, " FPS");
-        TextRight(MONO, 11, r.x + r.w - kPad, r.y + 14, kSlateDim, " FPS");
-        TextRight(MONO, 11, r.x + r.w - kPad - uw, r.y + 14, kValue, fps);
+// FPS readout in the header strip of the right panel.
+void DrawFpsCounter(UiRect r) {
+    char fps[16];
+    std::snprintf(fps, sizeof(fps), "%d", GetFPS());
+
+    float unitWidth = TextW(MONO, 11, " FPS");
+    float right = r.x + r.w - kPad;
+
+    TextRight(MONO, 11, right, r.y + 14, kSlateDim, " FPS");
+    TextRight(MONO, 11, right - unitWidth, r.y + 14, kValue, fps);
+}
+
+// Short instructions shown when no node is selected.
+void DrawNoSelectionHint(Cursor& c) {
+    c.y += 16;
+    Text(SANS, 14, c.x, c.y, kValue, "No node selected");
+    c.y += 26;
+
+    const char* hints[][2] = {
+        { "Click",       "inspect a node" },
+        { "Shift+Click", "route to a second node" },
+        { "/",           "search by ID" },
+    };
+
+    for (int i = 0; i < 3; ++i) {
+        float keyWidth = KeyCombo(c.x, c.y, hints[i][0]);
+        Text(SANS, 13, c.x + keyWidth + 8, c.y + 2, kSlate, hints[i][1]);
+        c.y += 28;
     }
+}
 
-    BeginScissorMode(static_cast<int>(r.x), static_cast<int>(r.y) + kHeaderH + 1,
-                     static_cast<int>(r.w), static_cast<int>(r.h) - kHeaderH - 1);
-
-    Cursor c{ r.x + kPad, r.x + r.w - kPad, r.y + kHeaderH };
-
-    if (!s.a) {
-        c.y += 16;
-        Text(SANS, 14, c.x, c.y, kValue, "No node selected");
-        c.y += 26;
-        const char* hints[][2] = {
-            { "Click",       "inspect a node" },
-            { "Shift+Click", "route to a second node" },
-            { "/",           "search by ID" },
-        };
-        for (auto& h : hints) {
-            float kw = KeyCombo(c.x, c.y, h[0]);
-            Text(SANS, 13, c.x + kw + 8, c.y + 2, kSlate, h[1]);
-            c.y += 28;
-        }
-        EndScissorMode();
-        g_contentH[1] = c.y + 6 - r.y;
-        for (float& v : g_linkHover) v = 0;
-        return;
-    }
-
-    const Node* a = s.a;
-
-    // --- Current node details ---
+// Details of the selected source node A.
+void DrawCurrentNode(Cursor& c, const Node* node) {
     Section(c, "CURRENT NODE", "A", false);
-    {
-        DrawCircle(static_cast<int>(c.x) + 3, static_cast<int>(c.y) + 9, 4.0f, kAmber);
-        Text(SANS, 13, c.x + 12, c.y + 1, kSlate, "ID");
-        char id[40];
-        std::snprintf(id, sizeof(id), "%.28s", a->id.c_str());
-        TextRight(MONO_MED, 13, c.right, c.y + 1, kAmber, id);
-        c.y += kRowH;
-    }
-    Row(c, "Position",        kValue, nullptr, "%.1f  %.1f  %.1f", a->pos.x, a->pos.y, a->pos.z);
-    Row(c, "Neighbours",      kValue, nullptr, "%d", AppDistinctNeighbors(a));
-    Row(c, "Degree out / in", kValue, nullptr, "%d / %d", a->out.size, a->in.size);
 
-    // --- Neighbour nodes (names + edge latency) ---
-    {
-        char nbrNote[24];
-        std::snprintf(nbrNote, sizeof(nbrNote), "%d total", AppDistinctNeighbors(a));
-        Section(c, "NEIGHBOUR NODES", nbrNote);
-    }
-    const int kMaxNbr = 8;
+    // Red dot, "ID" label, and the node ID aligned to the right.
+    DrawCircle(static_cast<int>(c.x) + 3, static_cast<int>(c.y) + 9, 4.0f, kAmber);
+    Text(SANS, 13, c.x + 12, c.y + 1, kSlate, "ID");
+
+    char id[40];
+    std::snprintf(id, sizeof(id), "%.28s", node->id.c_str());
+    TextRight(MONO_MED, 13, c.right, c.y + 1, kAmber, id);
+    c.y += kRowH;
+
+    Row(c, "Position",        kValue, nullptr, "%.1f  %.1f  %.1f",
+        node->pos.x, node->pos.y, node->pos.z);
+    Row(c, "Neighbours",      kValue, nullptr, "%d", AppDistinctNeighbors(node));
+    Row(c, "Degree out / in", kValue, nullptr, "%d / %d", node->out.size, node->in.size);
+}
+
+// List of outgoing neighbours with their edge latency.
+void DrawNeighborList(Cursor& c, const Node* node) {
+    char note[24];
+    std::snprintf(note, sizeof(note), "%d total", AppDistinctNeighbors(node));
+    Section(c, "NEIGHBOUR NODES", note);
+
+    const int kMaxNeighbors = 8;
     int shown = 0;
-    for (int i = 0; i < a->out.size && shown < kMaxNbr; ++i, ++shown) {
-        const Edge& e = a->out.data[i];
-        Rectangle row{ c.x - 6, c.y - 2, c.right - c.x + 12, 24 };
-        bool hov = MouseIn(row);
-        g_linkHover[shown] = Approach(g_linkHover[shown], hov ? 1.0f : 0.0f, 16.0f);
-        float hv = g_linkHover[shown];
-        if (hv > 0.01f) {
-            RoundRect(row, 4, Color{ 100, 130, 180, static_cast<unsigned char>(20 * hv) });
-            DrawRectangle(static_cast<int>(row.x), static_cast<int>(row.y) + 5, 2, 14,
-                          Alpha(kAmber, hv));
-        }
-        float nudge = 2.0f * hv;
-        Text(MONO, 12, c.x + nudge, c.y + 3, kSlateDim, e.undirectedLink ? "↔" : "→");
-        char id[32];
-        std::snprintf(id, sizeof(id), "%.22s", e.to->id.c_str());
-        Text(MONO, 12, c.x + 18 + nudge, c.y + 3, hov ? kValue : kSlate, id);
 
+    for (int i = 0; i < node->out.size && shown < kMaxNeighbors; ++i) {
+        const Edge& edge = node->out.data[i];
+
+        // The row grows a background bar smoothly while the mouse is over it.
+        Rectangle row{ c.x - 6, c.y - 2, c.right - c.x + 12, 24 };
+        bool hovered = MouseIn(row);
+
+        float target = hovered ? 1.0f : 0.0f;
+        g_linkHover[shown] = Approach(g_linkHover[shown], target, 16.0f);
+        float hoverAmount = g_linkHover[shown];
+
+        if (hoverAmount > 0.01f) {
+            unsigned char backgroundAlpha = static_cast<unsigned char>(20 * hoverAmount);
+            RoundRect(row, 4, Color{ 100, 130, 180, backgroundAlpha });
+
+            DrawRectangle(static_cast<int>(row.x), static_cast<int>(row.y) + 5, 2, 14,
+                          Alpha(kAmber, hoverAmount));
+        }
+
+        float nudge = 2.0f * hoverAmount;
+        const char* arrow = edge.undirectedLink ? "↔" : "→";
+        Text(MONO, 12, c.x + nudge, c.y + 3, kSlateDim, arrow);
+
+        char id[32];
+        std::snprintf(id, sizeof(id), "%.22s", edge.to->id.c_str());
+        Text(MONO, 12, c.x + 18 + nudge, c.y + 3, hovered ? kValue : kSlate, id);
+
+        // Latency pill on the right.
         char ms[24];
-        std::snprintf(ms, sizeof(ms), "%.1f ms", e.weight);
-        float tw = TextW(MONO, 11, ms);
-        Rectangle pill{ c.right - tw - 14, c.y + 1, tw + 14, 18 };
-        RoundRect(pill, 9, Color{ 100, 130, 200, static_cast<unsigned char>(20 + 15 * hv) });
-        RoundRectLine(pill, 9, Color{ 80, 110, 180, static_cast<unsigned char>(50 + 40 * hv) });
-        Text(MONO, 11, pill.x + 7, pill.y + 3, hov ? kValue : kSlate, ms);
+        std::snprintf(ms, sizeof(ms), "%.1f ms", edge.weight);
+        float textWidth = TextW(MONO, 11, ms);
+        Rectangle pill{ c.right - textWidth - 14, c.y + 1, textWidth + 14, 18 };
+
+        unsigned char fillAlpha = static_cast<unsigned char>(20 + 15 * hoverAmount);
+        unsigned char lineAlpha = static_cast<unsigned char>(50 + 40 * hoverAmount);
+        RoundRect(pill, 9, Color{ 100, 130, 200, fillAlpha });
+        RoundRectLine(pill, 9, Color{ 80, 110, 180, lineAlpha });
+
+        Text(MONO, 11, pill.x + 7, pill.y + 3, hovered ? kValue : kSlate, ms);
+
         c.y += 26;
+        shown++;
     }
-    for (int i = shown; i < kMaxNbr; ++i) g_linkHover[i] = 0;
-    if (a->out.size > shown) {
-        TextF(MONO, 11, c.x, c.y + 2, kSlateDim, "+ %d more", a->out.size - shown);
+
+    // Fade any animation state left over from rows that are no longer shown.
+    for (int i = shown; i < kMaxNeighbors; ++i) g_linkHover[i] = 0;
+
+    if (node->out.size > shown) {
+        TextF(MONO, 11, c.x, c.y + 2, kSlateDim, "+ %d more", node->out.size - shown);
         c.y += 20;
-    } else if (a->out.size == 0) {
+    } else if (node->out.size == 0) {
         Text(SANS, 13, c.x, c.y + 1, kSlateDim, "No outgoing neighbours.");
         c.y += kRowH;
     }
+}
 
-    // --- Result Timing ---
+// Timings for the most recent selection operations.
+void DrawTimingSection(Cursor& c, const AppState& s) {
     Section(c, "RESULT TIMING", nullptr);
+
     Row(c, "BFS time", kCyan, nullptr, "%s", Duration(s.m.bfsUs * 1000.0));
-    if (s.m.hasLookup)
+
+    if (s.m.hasLookup) {
         Row(c, "Hash lookup", kCyan, nullptr, "%s", Duration(s.m.lookupNs));
-    if (s.m.hasPick)
-        Row(c, "Ray cast", kValue, nullptr, "%s", Duration(s.m.pickUs * 1000.0));
-    if (s.b && s.path.found)
-        Row(c, "Dijkstra", kCyan, nullptr, "%s", Duration(s.m.dijkstraUs * 1000.0));
-
-    // --- Route A -> B (only shown when target B is selected) ---
-    if (s.b) {
-        Section(c, "ROUTE", "Dijkstra");
-        {
-            DrawCircleLines(static_cast<int>(c.x) + 3, static_cast<int>(c.y) + 9, 3.0f, kTargetB);
-            Text(SANS, 13, c.x + 12, c.y + 1, kSlate, "Target B");
-            char id[40];
-            std::snprintf(id, sizeof(id), "%.26s", s.b->id.c_str());
-            TextRight(MONO, 13, c.right, c.y + 1, kValue, id);
-            c.y += kRowH;
-        }
-        if (s.path.found) {
-            Row(c, "Total latency", kAmber, "ms", "%.2f", s.path.totalWeight);
-            Row(c, "Hops",          kValue, nullptr, "%d", s.path.length - 1);
-            Row(c, "Search time",   kValue, nullptr, "%s", Duration(s.m.dijkstraUs * 1000.0));
-
-            c.y += 6;
-            float lx = c.x;
-            const int maxShow = s.path.length < 14 ? s.path.length : 14;
-            const float sepW = TextW(MONO, 11, " › ");
-            for (int i = 0; i < maxShow; ++i) {
-                char tok[24];
-                std::snprintf(tok, sizeof(tok), "%.14s",
-                              s.graph.nodes.data[s.path.nodes[i]]->id.c_str());
-                float tw = TextW(MONO, 11, tok) + (i ? sepW : 0);
-                if (lx + tw > c.right && lx > c.x) { lx = c.x; c.y += 18; }
-                if (i && lx > c.x) {
-                    Text(MONO, 11, lx, c.y, kSlateDim, " › ");
-                    lx += sepW;
-                }
-                Text(MONO, 11, lx, c.y, kAmber, tok);
-                lx += TextW(MONO, 11, tok);
-            }
-            if (s.path.length > maxShow) Text(MONO, 11, lx, c.y, kSlateDim, " › …");
-            c.y += 20;
-        } else {
-            Row(c, "Result", kAlert, nullptr, "no route");
-            Text(SANS, 12, c.x, c.y + 1, kSlateDim, "B is unreachable from A — different");
-            c.y += 18;
-            Text(SANS, 12, c.x, c.y + 1, kSlateDim, "component or arc direction.");
-            c.y += 20;
-        }
     }
+    if (s.m.hasPick) {
+        Row(c, "Ray cast", kValue, nullptr, "%s", Duration(s.m.pickUs * 1000.0));
+    }
+    if (s.b != nullptr && s.path.found) {
+        Row(c, "Dijkstra", kCyan, nullptr, "%s", Duration(s.m.dijkstraUs * 1000.0));
+    }
+}
+
+// Route summary, shown only when a target node B is selected.
+void DrawRouteSection(Cursor& c, const AppState& s) {
+    if (s.b == nullptr) return;
+
+    Section(c, "ROUTE", "Dijkstra");
+
+    // Target node B: hollow magenta dot, "Target B", and its ID.
+    DrawCircleLines(static_cast<int>(c.x) + 3, static_cast<int>(c.y) + 9, 3.0f, kTargetB);
+    Text(SANS, 13, c.x + 12, c.y + 1, kSlate, "Target B");
+
+    char targetId[40];
+    std::snprintf(targetId, sizeof(targetId), "%.26s", s.b->id.c_str());
+    TextRight(MONO, 13, c.right, c.y + 1, kValue, targetId);
+    c.y += kRowH;
+
+    if (!s.path.found) {
+        Row(c, "Result", kAlert, nullptr, "no route");
+        Text(SANS, 12, c.x, c.y + 1, kSlateDim,
+             "B is unreachable from A — different");
+        c.y += 18;
+        Text(SANS, 12, c.x, c.y + 1, kSlateDim,
+             "component or arc direction.");
+        c.y += 20;
+        return;
+    }
+
+    Row(c, "Total latency", kAmber, "ms", "%.2f", s.path.totalWeight);
+    Row(c, "Hops",          kValue, nullptr, "%d", s.path.length - 1);
+    Row(c, "Search time",   kValue, nullptr, "%s", Duration(s.m.dijkstraUs * 1000.0));
+
+    // Path node IDs separated by arrows, wrapping onto extra lines when needed.
+    c.y += 6;
+    float x = c.x;
+
+    int shownCount = s.path.length;
+    if (shownCount > 14) shownCount = 14;
+
+    const float separatorWidth = TextW(MONO, 11, " › ");
+
+    for (int i = 0; i < shownCount; ++i) {
+        char token[24];
+        std::snprintf(token, sizeof(token), "%.14s",
+                      s.graph.nodes.data[s.path.nodes[i]]->id.c_str());
+
+        float tokenWidth = TextW(MONO, 11, token);
+        if (i > 0) tokenWidth += separatorWidth;
+
+        // Wrap to a new line if this token would cross the right edge.
+        if (x + tokenWidth > c.right && x > c.x) {
+            x = c.x;
+            c.y += 18;
+        }
+
+        if (i > 0 && x > c.x) {
+            Text(MONO, 11, x, c.y, kSlateDim, " › ");
+            x += separatorWidth;
+        }
+
+        Text(MONO, 11, x, c.y, kAmber, token);
+        x += TextW(MONO, 11, token);
+    }
+
+    if (s.path.length > shownCount) {
+        Text(MONO, 11, x, c.y, kSlateDim, " › …");
+    }
+    c.y += 20;
+}
+
+void DrawSelectionPanel(const AppState& s, UiRect r) {
+    PanelChrome(r, "SELECTION & ROUTE");
+    DrawFpsCounter(r);
+
+    // Keep panel contents inside the panel below the title strip.
+    BeginScissorMode(static_cast<int>(r.x),
+                     static_cast<int>(r.y) + kHeaderH + 1,
+                     static_cast<int>(r.w),
+                     static_cast<int>(r.h) - kHeaderH - 1);
+
+    Cursor c{ r.x + kPad, r.x + r.w - kPad, r.y + kHeaderH };
+
+    if (s.a == nullptr) {
+        DrawNoSelectionHint(c);
+
+        EndScissorMode();
+        g_contentH[1] = c.y + 6 - r.y;
+        for (int i = 0; i < 8; ++i) g_linkHover[i] = 0;
+        return;
+    }
+
+    DrawCurrentNode(c, s.a);
+    DrawNeighborList(c, s.a);
+    DrawTimingSection(c, s);
+    DrawRouteSection(c, s);
 
     EndScissorMode();
     g_contentH[1] = c.y + 6 - r.y;
@@ -551,23 +678,34 @@ const int kDockCount = sizeof(kDock) / sizeof(kDock[0]);
 const float kDockH = 38.0f, kDockGap = 18.0f, kDockPadX = 14.0f;
 
 float ComboWidth(const char* spec) {
-    // Mirrors KeyCombo/Keycap geometry without drawing.
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%s", spec);
-    float w = 0;
-    char* key = buf;
-    bool first = true;
-    while (key) {
-        char* next = std::strchr(key, '+');
-        if (next) *next++ = '\0';
-        if (!first) w += TextW(MONO, 11, "+") + 4;
-        first = false;
-        float tw = TextW(MONO_MED, 11, key);
-        float cw = tw + 12 < 20 ? 20 : tw + 12;
-        w += cw + 2;
-        key = next;
+    // Measure the same keycaps as KeyCombo, without drawing them.
+    std::string text = spec;
+    float width = 0.0f;
+
+    size_t keyStart = 0;
+    bool firstKey = true;
+
+    while (keyStart <= text.size()) {
+        size_t keyEnd = text.find('+', keyStart);
+        if (keyEnd == std::string::npos) keyEnd = text.size();
+
+        std::string key = text.substr(keyStart, keyEnd - keyStart);
+
+        if (!firstKey) {
+            width += TextW(MONO, 11, "+") + 4;
+        }
+        firstKey = false;
+
+        float textWidth = TextW(MONO_MED, 11, key.c_str());
+        float keyWidth = textWidth + 12;
+        if (keyWidth < 20) keyWidth = 20;
+        width += keyWidth + 2;
+
+        if (keyEnd == text.size()) break;
+        keyStart = keyEnd + 1;
     }
-    return w;
+
+    return width;
 }
 
 float DockItemWidth(int i) {
@@ -656,10 +794,10 @@ void DrawSearch(const AppState& s, int sw) {
     float hx = bx + 2, hy = by + h + 10;
     const char* hints[][2] = { { "Enter", "select" }, { "Tab", "A / B" },
                                { "↑,↓", "move" }, { "Esc", "close" } };
-    for (auto& hnt : hints) {
-        hx += KeyCombo(hx, hy, hnt[0], 10) + 6;
-        Text(SANS, 12, hx - 2, hy + 2, kSlate, hnt[1]);
-        hx += TextW(SANS, 12, hnt[1]) + 14;
+    for (int i = 0; i < 4; ++i) {
+        hx += KeyCombo(hx, hy, hints[i][0], 10) + 6;
+        Text(SANS, 12, hx - 2, hy + 2, kSlate, hints[i][1]);
+        hx += TextW(SANS, 12, hints[i][1]) + 14;
     }
 }
 
@@ -769,11 +907,28 @@ void DrawReport(const AppState& s, int sw, int sh) {
 }
 
 // Animated panel height that hugs content, clamped to the available height.
-float PanelHeight(int idx, float maxH) {
-    float h = g_panelH[idx] > 0 ? g_panelH[idx] : maxH;
-    if (h > maxH) h = maxH;
-    if (h < kHeaderH + 40) h = kHeaderH + 40;
-    return h;
+float PanelHeight(int panelIndex, float maxHeight) {
+    float height = g_panelH[panelIndex];
+    if (height <= 0.0f) height = maxHeight;
+    if (height > maxHeight) height = maxHeight;
+
+    float minHeight = kHeaderH + 40.0f;
+    if (height < minHeight) height = minHeight;
+
+    return height;
+}
+
+// Smoothly move both panel heights toward the height their contents need.
+void AdvancePanelAnimations(int screenHeight) {
+    float maxHeight = MaxPanelHeight(screenHeight);
+
+    for (int i = 0; i < 2; ++i) {
+        float target = (g_contentH[i] > 0.0f) ? g_contentH[i] : maxHeight;
+        if (target > maxHeight) target = maxHeight;
+
+        if (g_panelH[i] <= 0.0f) g_panelH[i] = target;
+        else g_panelH[i] = Approach(g_panelH[i], target, 14.0f);
+    }
 }
 
 }  // namespace
@@ -782,17 +937,24 @@ float PanelHeight(int idx, float maxH) {
 // Public API
 // =====================================================================================
 
-UiLayout UiComputeLayout(int sw, int sh) {
-    UiLayout l;
-    float ph = static_cast<float>(sh) - 72.0f;
-    ph = ph < 200.0f ? 200.0f : (ph > 760.0f ? 760.0f : ph);
-    l.left  = UiRect{ 14, 14, kPanelW, PanelHeight(0, ph) };
-    l.right = UiRect{ static_cast<float>(sw) - kPanelW - 14, 14, kPanelW, PanelHeight(1, ph) };
-    float dockW = 0;
-    DockFit(sw, &dockW);
-    l.bottom = UiRect{ std::floor((sw - dockW) * 0.5f), static_cast<float>(sh) - kDockH - 14,
-                       dockW, kDockH };
-    return l;
+UiLayout UiComputeLayout(int screenWidth, int screenHeight) {
+    UiLayout layout;
+    float maxPanelHeight = MaxPanelHeight(screenHeight);
+
+    layout.left = UiRect{ 14, 14, kPanelW, PanelHeight(0, maxPanelHeight) };
+    layout.right = UiRect{ static_cast<float>(screenWidth) - kPanelW - 14, 14,
+                           kPanelW, PanelHeight(1, maxPanelHeight) };
+
+    float dockWidth = 0.0f;
+    DockFit(screenWidth, &dockWidth);
+    layout.bottom = UiRect{
+        std::floor((screenWidth - dockWidth) * 0.5f),
+        static_cast<float>(screenHeight) - kDockH - 14,
+        dockWidth,
+        kDockH
+    };
+
+    return layout;
 }
 
 static bool Inside(UiRect r, float x, float y) {
@@ -806,54 +968,64 @@ bool UiPointOverPanel(const AppState& s, float x, float y, int sw, int sh) {
     return panels || Inside(l.bottom, x, y);
 }
 
-void UiDraw(const AppState& s) {
-    int sw = GetScreenWidth(), sh = GetScreenHeight();
+void DrawEmptyState(int screenWidth, int screenHeight) {
+    const char* title = "Drop a dataset onto this window";
+    float titleY = screenHeight * 0.5f - 40.0f;
+    float titleX = (screenWidth - TextW(SANS_MED, 22, title)) * 0.5f;
+    Text(SANS_MED, 22, titleX, titleY, kValue, title);
 
-    // Advance the panel-height animation once per frame (layout reads it).
-    float ph = static_cast<float>(sh) - 72.0f;
-    ph = ph < 200.0f ? 200.0f : (ph > 760.0f ? 760.0f : ph);
-    for (int i = 0; i < 2; ++i) {
-        float target = g_contentH[i] > 0 ? g_contentH[i] : ph;
-        if (target > ph) target = ph;
-        g_panelH[i] = g_panelH[i] <= 0 ? target : Approach(g_panelH[i], target, 14.0f);
-    }
-    UiLayout l = UiComputeLayout(sw, sh);
+    const char* example1 = "netviz data/sample_network.txt";
+    const char* example2 = "netviz --synthetic 1000 42";
+
+    float exampleX = (screenWidth - TextW(MONO, 13, example1)) * 0.5f;
+    Text(MONO, 13, exampleX, titleY + 44, kSlate, example1);
+    Text(MONO, 13, exampleX, titleY + 66, kSlate, example2);
+    Text(MONO, 13, exampleX - 18, titleY + 44, kSlateDim, "$");
+    Text(MONO, 13, exampleX - 18, titleY + 66, kSlateDim, "$");
+}
+
+void DrawStatusToast(const AppState& s, const UiLayout& layout, int screenWidth) {
+    if (s.now >= s.statusUntil) return;
+
+    float textWidth = TextW(SANS, 13, s.status);
+    float width = textWidth + 34.0f;
+    float height = 28.0f;
+
+    Rectangle box{
+        std::floor((screenWidth - width) * 0.5f),
+        layout.bottom.y - height - 10.0f,
+        width,
+        height
+    };
+
+    Glass(box, height * 0.5f, kSurfaceHi);
+    DrawCircle(static_cast<int>(box.x) + 14,
+               static_cast<int>(box.y + height * 0.5f), 2.5f, kCyan);
+    Text(SANS, 13, box.x + 24, box.y + 7, kValue, s.status);
+}
+
+void UiDraw(const AppState& s) {
+    int screenWidth = GetScreenWidth();
+    int screenHeight = GetScreenHeight();
+
+    AdvancePanelAnimations(screenHeight);
+    UiLayout layout = UiComputeLayout(screenWidth, screenHeight);
 
     if (s.graph.nodes.size == 0) {
-        const char* t1 = "Drop a dataset onto this window";
-        float y0 = sh * 0.5f - 40;
-        Text(SANS_MED, 22, (sw - TextW(SANS_MED, 22, t1)) * 0.5f, y0, kValue, t1);
-        const char* c1 = "netviz data/sample_network.txt";
-        const char* c2 = "netviz --synthetic 1000 42";
-        float cw = TextW(MONO, 13, c1);
-        float cx = (sw - cw) * 0.5f;
-        Text(MONO, 13, cx, y0 + 44, kSlate, c1);
-        Text(MONO, 13, cx, y0 + 66, kSlate, c2);
-        Text(MONO, 13, cx - 18, y0 + 44, kSlateDim, "$");
-        Text(MONO, 13, cx - 18, y0 + 66, kSlateDim, "$");
+        DrawEmptyState(screenWidth, screenHeight);
     } else {
-        DrawDatasetPanel(s, l.left);
-        DrawSelectionPanel(s, l.right);
+        DrawDatasetPanel(s, layout.left);
+        DrawSelectionPanel(s, layout.right);
     }
 
-    float dockW = 0;
-    int dockN = DockFit(sw, &dockW);
-    DrawDock(l.bottom, dockN);
+    float dockWidth = 0.0f;
+    int dockItemCount = DockFit(screenWidth, &dockWidth);
+    DrawDock(layout.bottom, dockItemCount);
+    DrawStatusToast(s, layout, screenWidth);
 
-    // Transient status toast, floating just above the dock.
-    if (s.now < s.statusUntil) {
-        float tw = TextW(SANS, 13, s.status);
-        float w = tw + 34, h = 28;
-        Rectangle t{ std::floor((sw - w) * 0.5f), l.bottom.y - h - 10, w, h };
-        Glass(t, h * 0.5f, kSurfaceHi);
-        DrawCircle(static_cast<int>(t.x) + 14, static_cast<int>(t.y + h * 0.5f), 2.5f, kCyan);
-        Text(SANS, 13, t.x + 24, t.y + 7, kValue, s.status);
-    }
-
-    // ---- Overlays ----
-    if (s.search.active) DrawSearch(s, sw);
-    if (s.showHelp)      DrawHelp(sw, sh);
-    if (s.showReport)    DrawReport(s, sw, sh);
+    if (s.search.active) DrawSearch(s, screenWidth);
+    if (s.showHelp)      DrawHelp(screenWidth, screenHeight);
+    if (s.showReport)    DrawReport(s, screenWidth, screenHeight);
 }
 
 void UiShutdown() {
