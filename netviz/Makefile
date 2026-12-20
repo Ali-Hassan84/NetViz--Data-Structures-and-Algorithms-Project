@@ -34,6 +34,16 @@ endif
 .PHONY: all test bench gen asan clean
 all: netviz$(EXE)
 
+# Detect whether Make is invoking cmd.exe (e.g. mingw32-make without sh.exe in PATH).
+ifeq ($(strip $(shell echo $$0)),$$0)
+  MKDIR_DIR = if not exist "$(subst /,\,$(patsubst %/,%,$(1)))" mkdir "$(subst /,\,$(patsubst %/,%,$(1)))"
+  RM_CLEAN  = if exist "$(BUILD)" rmdir /s /q "$(BUILD)" & del /f /q netviz.exe netviz_tests.exe netviz_bench.exe netviz_gen.exe netviz_tests_asan.exe netviz_autoshot.png 2>nul & exit /b 0
+else
+  MKDIR_DIR = mkdir -p $(1)
+  RM_CLEAN  = rm -rf $(BUILD) netviz netviz.exe netviz_tests netviz_tests.exe netviz_bench netviz_bench.exe \
+              netviz_gen netviz_gen.exe netviz_tests_asan netviz_tests_asan.exe netviz_autoshot.png
+endif
+
 netviz$(EXE): $(CORE_OBJ) $(APP_OBJ)
 	$(CXX) $^ -o $@ $(LIBDIR) $(GFX)
 
@@ -59,14 +69,13 @@ asan:
 
 # --- compile rules (header dependencies tracked with -MMD) ---------------------------------
 $(BUILD)/app/%.o: src/app/%.cpp
-	@mkdir -p $(dir $@)
+	@$(call MKDIR_DIR,$(dir $@))
 	$(CXX) $(CXXFLAGS) $(INC) $(APP_INC) -MMD -MP -c $< -o $@
 $(BUILD)/%.o: src/%.cpp
-	@mkdir -p $(dir $@)
+	@$(call MKDIR_DIR,$(dir $@))
 	$(CXX) $(CXXFLAGS) $(INC) -MMD -MP -c $< -o $@
 
 -include $(CORE_OBJ:.o=.d) $(APP_OBJ:.o=.d)
 
 clean:
-	rm -rf $(BUILD) netviz netviz.exe netviz_tests netviz_tests.exe netviz_bench netviz_bench.exe \
-	       netviz_gen netviz_gen.exe netviz_tests_asan netviz_tests_asan.exe netviz_autoshot.png
+	$(RM_CLEAN)
