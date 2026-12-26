@@ -1,4 +1,3 @@
-# NetViz 3D dataset (written by WriteDatasetFile)
 NAME Synthetic 1000 nodes (seed 42)
 COORDS CARTESIAN
 DEFAULT_LINK UNDIRECTED

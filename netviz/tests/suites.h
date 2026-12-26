@@ -1,0 +1,22 @@
+#pragma once
+
+void TestHashBasics();
+void TestHashResize();
+void TestHashWeak();
+void TestHashDifferential();
+void TestGraphEdits();
+void TestAlgorithms();
+void TestDijkstraRandomAgainstBellmanFord();
+void TestParserHappyPath();
+void TestParserEdgeCases();
+void TestParserDegenerate();
+void TestRoundTrip();
+void TestPicking();
+void TestScale();
+void TestTopology();
+void TestScenarios();
+void TestDeepDFS();
+void TestNetworkOracles();
+void TestResidualAndCapacity();
+void TestSearchIndex();
+void TestDisjointSet();

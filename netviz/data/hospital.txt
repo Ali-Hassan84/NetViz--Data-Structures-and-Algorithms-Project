@@ -1,0 +1,28 @@
+# each link lists latency in ms followed by bandwidth in mbps
+# one way telemetry feeds and a separate backup cluster
+NAME Hospital telemetry
+COORDS CARTESIAN
+DEFAULT_LINK DIRECTED
+NODE ICU -86 43 0
+NODE Ward -86 0 0
+NODE Theatre -86 -43 0
+ROUTER North -40 26 0
+ROUTER South -40 -26 0
+ROUTER Gateway 4 0 0
+NODE Records 49 30 0
+NODE Archive 88 0 0
+NODE Alerts 49 -30 0
+NODE Backup 4 -62 0
+NODE Standby 49 -62 0
+EDGE ICU North 1 120
+EDGE Ward North 2 80
+EDGE Ward South 1 60
+EDGE Theatre South 1 100
+EDGE North South 5 25 UNDIRECTED
+EDGE North Gateway 3 55 UNDIRECTED
+EDGE South Gateway 2 35 UNDIRECTED
+EDGE Gateway Records 3 65 UNDIRECTED
+EDGE Gateway Alerts 1 45
+EDGE Records Archive 1 65 UNDIRECTED
+EDGE Alerts Archive 9 35
+EDGE Backup Standby 2 50 UNDIRECTED

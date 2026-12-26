@@ -3,8 +3,7 @@
     {
       "name": "Win32 (MSYS2 UCRT64)",
       "includePath": [
-        "${workspaceFolder}/src/core",
-        "${workspaceFolder}/src/app",
+        "${workspaceFolder}/src",
         "C:/msys64/ucrt64/include"
       ],
       "defines": [],
