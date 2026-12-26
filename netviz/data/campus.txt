@@ -1,0 +1,29 @@
+# each link lists latency in ms followed by bandwidth in mbps
+# two redundant campus rings share a single fibre. try cutting Core to East.
+NAME Campus fibre
+COORDS CARTESIAN
+DEFAULT_LINK UNDIRECTED
+NODE Library -75 39 0
+NODE Lab -75 -39 0
+ROUTER West -43 0 0
+ROUTER Core -14 0 0
+ROUTER East 20 0 0
+NODE Hostel 51 42 0
+NODE Admin 51 -42 0
+NODE Clinic 85 0 0
+NODE Archive -14 53 0
+NODE Research -14 -53 0
+EDGE Library Lab 7 60
+EDGE Library West 1 150
+EDGE Lab West 2 60
+EDGE West Core 2 100
+EDGE Library Archive 3 90
+EDGE Archive Core 1 100
+EDGE Lab Research 1 50
+EDGE Research Core 2 100
+EDGE Core East 5 80
+EDGE East Hostel 2 70
+EDGE East Admin 3 90
+EDGE Hostel Clinic 4 60
+EDGE Admin Clinic 2 120
+EDGE Hostel Admin 6 70

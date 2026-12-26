@@ -1,200 +1,167 @@
-# NetViz 3D — Network Map Visualizer with a Custom Adjacency Hash Table
+# NetViz Network Lab
 
-An interactive C++ / raylib application that draws a network (e.g. global server infrastructure) as 3D spheres
-joined by edge lines, and lets you inspect it live: click a node, expand its k-hop neighbourhood, compute the
-lowest-latency route between two nodes, and watch the hash-table metrics update in real time.
+Compare routes, measure bandwidth, plan a backbone and test outages on a weighted network. The three scenarios use illustrative latencies in milliseconds and capacities in Mbps. An outage only changes the graph in memory. Press **R** to reload the original network.
 
-![Route London → Sydney](docs/screenshot_route.png)
+![London to Singapore on the global backbone](docs/backbone.png)
 
-| Proposal requirement | Where it lives |
-|---|---|
-| Custom hash table: string keys, separate chaining, FNV-1a, doubles + rehashes at load factor > 0.75 | `src/core/hash_table.*` |
-| Adjacency lists with weights inside each node record | `src/core/node.h`, `src/core/graph.*` |
-| BFS (k-hop, components) with a queue; Dijkstra with a priority queue | `src/core/algorithms.*`, `int_queue.h`, `min_heap.h` |
-| Mouse raycasting, once per click | `src/core/orbit_camera.*`, `src/core/picking.*` |
-| Deterministic synthetic graphs (1k / 10k / 100k, fixed seeds) | `src/core/generator.*` |
-| Dataset file parser + edge-case handling | `src/core/dataset_loader.*` |
-| Benchmarks vs. `std::unordered_map` and array scan, chain statistics, weak-hash stress | `src/tools/benchmark.cpp` |
-| Verification (100,000 random ops, ground-truth BFS/Dijkstra, edge cases) | `src/tools/tests.cpp` |
-| raylib used only for window, camera feed, primitives, text | `src/app/*` |
+[Find an algorithm or data structure](docs/code_map.md) · [Practice 13 viva questions](docs/viva.md)
 
----
+## Run it
 
-## 1. Build
+From the project folder, use a C++17 compiler and Make. The graphical app also needs raylib with OpenGL 3.3 and GLB support. The terminal reports and tests work without a display or raylib.
 
-You need a C++17 compiler and **raylib 5.x**. The core (hash table, graph, algorithms, parser, tests, benchmarks)
-does **not** need raylib — only the visualizer does.
-
-### Windows (MSYS2 UCRT64 — same setup as VS Code + g++)
-```bash
-pacman -S mingw-w64-ucrt-x86_64-raylib mingw-w64-ucrt-x86_64-make
-mingw32-make            # builds netviz.exe
-mingw32-make test       # runs the test-suite
+```sh
+make run
 ```
-No `make`? Compile by hand from the project folder (MSYS2 UCRT64 shell):
-```bash
-g++ -std=c++17 -O2 -Isrc/core src/core/*.cpp src/app/*.cpp -o netviz.exe -lraylib -lopengl32 -lgdi32 -lwinmm
-g++ -std=c++17 -O2 src/core/*.cpp src/tools/tests.cpp     -o netviz_tests.exe
-g++ -std=c++17 -O2 src/core/*.cpp src/tools/benchmark.cpp -o netviz_bench.exe
-g++ -std=c++17 -O2 src/core/*.cpp src/tools/gen_dataset.cpp -o netviz_gen.exe
+
+On macOS you can also open **Run NetViz.command**. The Makefile looks for Homebrew's raylib in `/opt/homebrew` or `/usr/local`. On Windows use `mingw32-make run` from MSYS2 UCRT64 with raylib installed. Rebuild before using any old Windows executables. To use a custom installation, pass `RAYLIB_INC` and `RAYLIB_LIB` to Make.
+
+Run `make demo` to build the terminal reporter and compare the three scenarios before and after an outage. Each report includes the top three loopless routes when available, the widest route, maximum flow, cut links and strong components. To try a different case, supply a file, source, destination and optional node to disable.
+
+```sh
+make demo
+./netviz_report data/backbone.txt London Singapore Warsaw
+./netviz_report data/campus.txt Library Clinic Core
+./netviz_report data/hospital.txt Archive ICU
 ```
-If `pacman` cannot find raylib, download the Windows MinGW release from the raylib GitHub page and pass
-`make RAYLIB_INC=<dir with raylib.h> RAYLIB_LIB=<dir with libraylib.a>`.
 
-### Linux / macOS
-Install raylib (package manager, or build from source), then `make`. On Linux you also need the X11/OpenGL dev
-packages raylib itself needs (`libgl-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev`).
+## Project layout
 
-### Make targets
-| Command | Result |
-|---|---|
-| `make` | the visualizer `netviz` |
-| `make test` | all tests (≈5,400 checks, ~1 s) |
-| `make bench` | hash-table benchmark + collision / weak-hash stress |
-| `make gen` | `netviz_gen` dataset generator |
-| `make asan` | tests under AddressSanitizer + UBSan (Linux/WSL/clang) |
-
----
-
-## 2. Run
-
-```
-netviz                                  # opens data/sample_network.txt if it exists, else a drop-zone screen
-netviz path/to/your_dataset.txt         # open a dataset
-netviz --synthetic 100000 42            # generate 100,000 nodes in memory (seed 42) — no file needed
-```
-You can also **drag a `.txt` file onto the window** at any time.
-
-Generate a synthetic dataset *file* (same format as below):
-```
-netviz_gen 10000 42 data/synthetic_10000.txt      # nodes, seed, output  [avgDegree, default 6]
-```
-Same arguments always give the identical graph (fixed seeds ⇒ reproducible benchmarks).
-
-### Controls
-| Input | Action |
-|---|---|
-| **Left click** a node | select it (**A**): highlights neighbours, k-hop rings, fills the analytics panel |
-| **Shift + left click** another node | route target (**B**): lowest-latency path from A (Dijkstra) drawn in green |
-| Left drag / Right drag / Wheel | orbit / pan / zoom (Shift + left drag also pans) |
-| Click empty space, `Esc` | clear selection |
-| `↑` `↓` or `1`–`9` | change **k** (hop radius) |
-| `D` | traversal direction: both / outgoing / incoming |
-| `/` or `Ctrl+F` | **search by id** (hash lookup). `Tab` switches between "select A" and "route to B". Substring suggestions appear while typing |
-| `C` | colour nodes by connected component |
-| `T` / `G` | toggle labels / globe wireframe (lat-lon datasets) |
-| `F` / `Home` | focus selected node / reset view |
-| `Delete` | delete the selected node (live hash-table removal) — `F5` reloads the dataset |
-| `L` | load report: every skipped / repaired line with its line number |
-| `H` | in-app help · `F12` screenshot |
-
-### What the panels show
-* **Dataset & hash table** — nodes / arcs, connected components, load time; buckets, load factor (must stay ≤ 0.75),
-  resize count, **average and peak chain length**, average probes per successful lookup, and a histogram of chain lengths.
-* **Lookup** — measured time of one hash `find` for the node you just selected (averaged over 2,000 repeats) next to a
-  linear array scan of the same key, plus the speed-up. Also the cost of the last ray cast.
-* **Selection & route** — id, coordinates, out/in degree, distinct neighbours, component, k-hop size and BFS time, the
-  direct links with latencies, and for a route: total latency, hop count, nodes settled by Dijkstra, search time and the path.
-
----
-
-## 3. Dataset format  ← how to structure your `.txt` file
-
-Plain text, **one record per line**, fields separated by spaces or tabs. `#` starts a comment (anywhere on a line).
-Blank lines are ignored. Keywords are case-insensitive. Windows (CRLF) line endings and a UTF-8 BOM are fine.
+Start at [main.cpp](src/main.cpp) for the window loop or [graph.h](src/data_structures/graph.h) for the network representation. The [code map](docs/code_map.md) links each algorithm to its implementation and tests.
 
 ```text
-NAME Global Server Network            # optional title shown in the panel
-COORDS GEO                            # optional: CARTESIAN (default) or GEO — must come before the first NODE
-DEFAULT_LINK UNDIRECTED               # optional: UNDIRECTED (default) or DIRECTED — applies to the whole file
-
-NODE <id> <x> <y> <z>                 # COORDS CARTESIAN
-NODE <id> <latitude> <longitude>      # COORDS GEO   (degrees; lat -90..90, lon -180..180)
-NODE <id>                             # no coordinates: placed automatically on a sphere
-
-EDGE <source_id> <target_id> <latency> [DIRECTED|UNDIRECTED]
+src/
+    algorithms/       routing, connectivity, flow and spanning trees
+    data_structures/  graph, trie, Bloom filter, heap, queue and other containers
+    app/              scenarios, selections, analysis and outages
+    raylib/           input, scene drawing and interface panels
+    geometry/         layout, camera and picking math
+    datasets/         file parsing, writing and generation
+    utilities/        timing and random numbers
+assets/
+    3dmodels/         router and server
+    textures/         Earth map
+    shaders/          devices and globe
+    fonts/            interface typefaces and licences
+data/                 example networks
+tests/                checks grouped by topic
+tools/                console reports, benchmarks and dataset generation
+docs/                 code map, viva practice and screenshots
 ```
 
-### Rules
-* **`id`** is the unique key: no spaces, no `#`, up to 128 characters, **case-sensitive**. Use underscores: `Server_London`.
-* **`latency`** (the edge weight) is a number ≥ 0, e.g. milliseconds. Decimals are fine.
-* An `EDGE` is **two-way by default** (stored as two arcs, drawn as one line). End it with `DIRECTED` for a one-way link
-  (drawn with an arrowhead), or set `DEFAULT_LINK DIRECTED` to make every edge one-way unless it says `UNDIRECTED`.
-* **Order does not matter:** `NODE` lines can appear after the `EDGE` lines that use them.
-* **Coordinates:** in `CARTESIAN` mode use any units — the scene is auto-scaled to fit. In `GEO` mode just type real
-  latitude / longitude; nodes are placed on a globe (east is to the right when viewed from outside).
-* `NODE <id>` with no coordinates is auto-placed (deterministic golden-angle sphere), handy for quick tests.
+## Three experiments
 
-### Example (CARTESIAN)
+### Global backbone
+
+Open **Global backbone** and choose **Compare routes**. The selected path runs from London to Singapore. Click a method in the right panel to switch the highlighted path.
+
+| Search | Latency | Hops | Nodes processed |
+| --- | ---: | ---: | ---: |
+| Dijkstra | 188 ms | 5 | 17 |
+| A* | 188 ms | 5 | 9 |
+| BFS | 236 ms | 1 | 2 |
+
+Press **Y** to see [Yen's three fastest routes](docs/yen.png) at **188, 202 and 210 ms**. Click a rank or press **Space** to follow each path. Click the **K** button to cycle between one and five routes. All three pass through Warsaw, so one failure can take them all offline.
+
+Press **E** to see a maximum flow of **260 Mbps**. Hold Alt or Option and click Warsaw. Flow drops to **150 Mbps**. Press **Y** again. The best remaining route passes through Lisbon and Cairo and takes **212 ms**. Press **R** to restore Warsaw. The displayed kilometres sum the great circle distances between consecutive cities.
+
+For a search example, press **/** and type `Lon`. The Bloom filter can rule out an exact ID while the trie still suggests `London`. Finish typing `London` and press **Enter** to select it. Exact IDs are case sensitive. Prefix suggestions ignore case. If no prefix matches, the app looks for the text anywhere in an ID.
+
+### Campus fibre
+
+Open **Campus fibre** and press **J**. Core and East pulse in red because removing either disconnects the campus. Their shared link is the only bridge. Press **B** with Core and East selected to cut it. The component count rises from one to two. Press **R**, then **K** and **P** to compare the two construction orders. Both forests contain nine links with a total weight of 19 ms. Click a different seed in Prim to change where growth begins.
+
+To compare a bridge with a minimum cut, select Library and Clinic, then press **E**. The single link from Core to East limits total flow to **80 Mbps**. The hospital example below has a cut with two links.
+
+![Critical campus routers and their shared fibre](docs/campus.png)
+
+### Hospital telemetry
+
+Open **Hospital telemetry** and press **E** with ICU and Archive selected. The red cut links carry 25 Mbps from North to South and 55 Mbps from North to Gateway. Together they account for the full **80 Mbps** maximum flow. Arrows show the flow direction and the labels show used capacity over available capacity.
+
+![Hospital flow and minimum cut](docs/flow.png)
+
+Press **Space** to see the widest single route. It carries **55 Mbps**, so reaching 80 Mbps requires splitting traffic. Press **Space** again and click **Simulate cut**. The app takes every cut link offline and recomputes the flow, which falls to zero. Press **R** to restore the network.
+
+Press **S** to see [Kosaraju's groups](docs/strong.png). The 11 devices form **five strong components** and **two weak components**. ICU can reach Archive in 8 ms, but Archive cannot reach ICU. The separate backup pair can communicate both ways.
+
+## Controls
+
+| Action | Input |
+| --- | --- |
+| Choose an example | F2, F3, F4 or the left panel |
+| Select source A and target B | Click A, then Shift + click B |
+| Search node IDs | / or Ctrl + F, Tab to switch A and B, Enter to choose |
+| Clear selection or close a panel | Esc |
+| Compare routes and cycle methods | V and Space |
+| Rank alternatives with Yen | Y, click K to change the count, Space to cycle |
+| Show maximum flow and minimum cut | E, W for labels, Space for the widest path |
+| Take all cut links offline | Click Simulate cut in the flow panel |
+| Find strongly connected components | S |
+| Replay Kruskal or Prim | K or P |
+| Find critical hubs and bridges | J, then click a result to select it |
+| Disable a node | X or Delete for A, Alt + click for any node |
+| Cut the direct connection in both directions | B with A and B selected |
+| Restore the dataset | R or F5 |
+| Inspect neighbours and weights | N and W |
+| Change BFS radius and direction | Up, Down, digits 1 to 9 and D |
+| Toggle models, labels and component colours | M, T and C |
+| Toggle Earth for geographic data | G |
+| Orbit, pan and zoom | Drag, right drag and scroll |
+| Focus A or reset view | F or Home |
+| Inspect the load report, hash table, trie and Bloom filter | L |
+| Help | H |
+
+## Bring your own network
+
+Drop a text file onto the app or run `./netviz data/sample_network.txt`. Use one record per line. A hash sign begins a comment. IDs are case sensitive and may contain up to 128 bytes without whitespace or a hash sign. Choose the coordinate system before the first node.
+
 ```text
-NAME Tiny demo
-NODE A   0   0   0
-NODE B  50   0   0
-NODE C  25  40  10
-NODE D  25 -30 -20
-EDGE A B 12.5
-EDGE B C  8
-EDGE A C 20
-EDGE C D  5 DIRECTED     # one-way: C -> D
+NAME Branch office
+COORDS CARTESIAN
+DEFAULT_LINK UNDIRECTED
+NODE Office 0 0 0
+ROUTER Gateway 50 20 0
+NODE Backup 100 0 0
+EDGE Office Gateway 2 80
+EDGE Gateway Backup 4 55
+EDGE Office Backup 12 20 DIRECTED
 ```
 
-### What happens with bad input (the program never crashes; everything is reported with its line number — press `L`)
-| Problem | Behaviour |
-|---|---|
-| duplicate `NODE` id | first one kept, later ones ignored |
-| `EDGE` naming an unknown id (missing identifier) | edge skipped |
-| self-loop (`EDGE A A 5`) | skipped |
-| same edge listed twice (redundant) | merged, **smaller latency kept** |
-| negative / non-numeric / NaN weight | edge skipped |
-| wrong field count, unknown keyword, bad coordinates | line skipped |
-| nodes with no edges (isolated) / separate islands | loaded; shown as their own components (`C` to colour) |
-| empty file / no valid `NODE` line / file not found | load refused with a message; the current dataset stays open |
+Use `NODE` for a server and `ROUTER` for a router. Both accept Cartesian x, y, z coordinates or latitude and longitude in degrees under `COORDS GEO`. Omit coordinates for automatic placement. Edges can appear before nodes.
 
-### Preparing the ~40-city real-world dataset
-1. List ~40 hubs with real latitude/longitude (Wikipedia / Google Maps) and write them as `NODE` lines in `COORDS GEO` mode.
-   Use ids like `Server_London`, `Server_Sydney` so the live demo (London → Sydney) works.
-2. For each realistic link, add an `EDGE` with a latency. Use **real measured values** (e.g. published inter-city ping tables,
-   or your own `ping`/`traceroute` runs) and cite the source. If you only estimate, say so — a rough fibre estimate is
-   `latency_ms ≈ great_circle_km × 0.014`.
-3. Make sure the graph is connected enough for interesting routes (every hub should have 2–4 links). Run the program and
-   press `L` — the load report tells you about any typo.
+Use `EDGE source target latency [capacity] [direction]`. Latency is a finite, nonnegative number in ms. Capacity is a whole number from 0 to 2,147,483,647 Mbps. Older files that omit capacity get **100 Mbps** per arc. A zero capacity link still counts for latency and connectivity but carries no flow. Use `DIRECTED` or `UNDIRECTED` to override the file default. An undirected link has its own full capacity in each direction. Taking it offline removes both directions.
 
-`data/sample_network.txt` is a small **illustrative** example (not measured data) that demonstrates every feature, including a
-one-way link, an isolated node and a separate island.
+The loader skips missing endpoints, invalid costs or capacities and self loops. Duplicate arcs keep the lowest latency and highest capacity independently. Once a pair is undirected, subsequent merges apply those values to both directions.
 
----
+## What the algorithms measure
 
-## 4. Tests, benchmarks, verification
-```
-make test     # hash table (FNV vectors, resize invariant, weak hashes, 100,000 random ops vs std::unordered_map),
-              # graph edits, BFS / Dijkstra / components against hand-computed answers + brute-force Bellman-Ford,
-              # parser edge cases, generator determinism, write→load round trip, ray picking maths, 100k-node scale
-make bench    # insert / find / delete vs std::unordered_map and array scan at 1k, 10k, 100k; chain stats; weak-hash stress
-```
-Sample benchmark output (this machine, `-O2`; yours will differ):
-```
- 100000 | custom  insert 117  find 94  delete 129 ns/op        std::unordered_map  208 / 109 / 178 ns/op
-        | array scan (find) 289,195 ns/op  -> hash is 3080x faster
-        | chains: load 0.381  avg(used) 1.20  peak 6  probes/hit 1.19  resizes 14
- weak hash 'constant' n=10000: peak chain 10000, 12,801 ns/find   (FNV-1a: peak chain 5, 23 ns/find)
-```
-The visualizer itself was also exercised end-to-end under AddressSanitizer/UBSan/LeakSanitizer with scripted mouse and
-keyboard input (select, route, delete, reload, search, overlays) with no findings.
+* **Routing** follows outgoing arcs. BFS minimizes hop count. Dijkstra and A* minimize total latency. A* scales great circle or Cartesian distance by the lowest observed latency per unit distance. This makes the estimate consistent by the triangle inequality. A zero scale gives Dijkstra's ordering. The scale is recalculated after graph edits, outside the search timer.
+* **Yen** starts with Dijkstra. At each possible branch it blocks earlier vertices in the prefix and the next steps already taken by routes sharing that prefix. It keeps the cheapest distinct candidates across rounds. A route never revisits a vertex, but two routes can share links. The app and terminal report flag a partial list if the estimated work for repeated searches exceeds their budget. The core `Yen` function accepts any positive K and defaults to an unlimited budget.
+* **Edmonds Karp** finds paths with BFS in a residual network. Each augmentation sends the path's remaining bottleneck capacity. Reverse arcs let later searches cancel earlier choices. The final BFS marks the source side of a **minimum cut**. Summing the original capacities leaving this set gives the maximum flow. An original arc and its residual reverse each have their own slot even when the graph has links in both directions.
+* **Widest path** maximizes the minimum capacity on one route. A heap prioritizes the biggest bottleneck seen so far. Extending a route takes the smaller of its current bottleneck and the next link's capacity.
+* **Kosaraju** records finishing order with an explicit DFS stack, then follows incoming links in reverse finishing order. Each traversal of the reversed graph finds one group whose members can reach one another.
+* **Kruskal** extracts links in weight order from the custom min heap. Disjoint sets use path halving and union by rank to reject cycles. **Prim** grows from the selected node using the cheapest crossing link and restarts on disconnected islands. Both use explicitly undirected links only. The sum of selected weights measures the cost of the backbone.
+* **Tarjan DFS** tests weak connectivity. Opposite arcs between the same endpoints form one physical connection. The DFS stores a parent and next neighbour per vertex to avoid recursion. A child whose low value exceeds its parent's discovery time identifies a bridge. Equality also counts for a nonroot articulation point. A DFS root needs at least two children.
+* **Trie and Bloom filter** support ID search. The trie stores shared prefixes using child and sibling indices. The Bloom filter probes seven bit positions per exact ID. One clear bit rules out that ID. A positive result still needs a hash table lookup because unrelated IDs can set the same bits. Rebuilding after an outage avoids clearing bits that other IDs need.
+* **Storage** uses a custom chained hash table for IDs, a dense pointer array for indices and outgoing and incoming adjacency lists. Node removal swaps the last entry into the gap. The app rebuilds all results that depend on indices.
+* **Scale** uses lightweight geometry above 60 nodes and a point cloud above 3,000 nodes or 30,000 arcs. Weight labels are limited to 200 arcs. Forests above 100 links appear immediately. Seeded graphs remain available for stress testing with `./netviz --synthetic 100000 42`.
 
-![100,000 nodes](docs/screenshot_100k.png)
+| Algorithm | Time | Extra space |
+| --- | --- | --- |
+| BFS, weak components, Tarjan, Kosaraju | O(V + E) | O(V) |
+| Dijkstra, A*, Prim, Kruskal, widest path | O(V + E log(E + 1)) | O(V + E) |
+| Yen with a sorted candidate list | O(KV (V + E log(E + 1) + KV)) | O(KV + E) |
+| Edmonds Karp, including cut extraction | O(VE² + V + E) | O(V + E) |
+| Bloom membership check | O(L) | O(1) |
+| Trie prefix suggestions | O(L + T) | O(H) |
 
----
+V counts vertices, E counts stored arcs, K is the requested number of routes and L is the query length in bytes. T counts trie entries and IDs visited while collecting suggestions. H is the longest stored ID. The trie uses a fixed byte alphabet. The optional substring fallback scans IDs when the trie has no match.
 
-## 5. Notes for the live demo
-1. `netviz data/your_network.txt` → point out node/arc counts, load factor, chain stats.
-2. Press `/`, type `Server_London`, Enter → neighbours light up; read the **hash find vs array scan** line.
-3. `↑` to widen to 2–3 hops; `D` to show direction handling.
-4. `/`, `Tab`, type `Server_Sydney`, Enter → green route, total latency, nodes settled.
-5. `C` to colour components; `Delete` to remove a node and watch the table stats and components update; `F5` restores.
-6. `netviz --synthetic 100000 42` → large mode (point cloud + active neighbourhood only), still instant lookups.
+See the [code map](docs/code_map.md) for each implementation and its tests.
 
-**STL policy** (from the proposal): graph structures, hash table, queue, heap and dynamic arrays are all custom. The core uses
-only `std::string`, C library headers, a `<chrono>` clock for timing and one `static_assert`. `std::unordered_map` appears
-**only** in `src/tools/` as the reference to validate and benchmark against.
+## Checks and assets
 
-See **`AI_HANDOFF.md`** for architecture, invariants and ideas for further work.
+`make test` runs the graph, parser, hash, scenario and scale tests. On 80 small directed graphs, it compares the results with enumerated simple paths, all possible source cuts and a reachability matrix. Other cases exercise reverse flow, Bloom false positives, cut simulation and restoration. `make asan` runs the suite under AddressSanitizer and UndefinedBehaviorSanitizer on supported compilers. `make bench` compares lookup methods and tests collisions. `make gen` builds the synthetic dataset generator.
+
+The [Earth texture](assets/textures/earth.png) uses [Natural Earth land polygons](https://www.naturalearthdata.com/downloads/50m-physical-vectors/50m-land/) under the [public domain terms](https://www.naturalearthdata.com/about/terms-of-use/). It works offline. The GLB files were exported from the supplied router.blend and server.blend scenes. The router uses simplified materials and the server uses the supplied stylized texture. The original model licences still apply. Font licences are in assets/fonts.

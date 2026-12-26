@@ -1,0 +1,60 @@
+# each link lists latency in ms followed by bandwidth in mbps
+# illustrative round trip times in ms. compare london to singapore.
+NAME Global backbone
+COORDS GEO
+DEFAULT_LINK UNDIRECTED
+NODE London 51.51 -0.13
+ROUTER Lisbon 38.72 -9.14
+NODE Stockholm 59.33 18.07
+ROUTER Warsaw 52.23 21.01
+ROUTER Istanbul 41.01 28.98
+ROUTER Cairo 30.04 31.24
+ROUTER Dubai 25.20 55.27
+ROUTER Karachi 24.86 67.01
+NODE Singapore 1.35 103.82
+NODE Tokyo 35.68 139.69
+NODE Sydney -33.87 151.21
+ROUTER Nairobi -1.29 36.82
+NODE CapeTown -33.92 18.42
+NODE Lagos 6.52 3.38
+ROUTER Dakar 14.72 -17.47
+NODE Recife -8.05 -34.88
+NODE SaoPaulo -23.55 -46.63
+NODE NewYork 40.71 -74.01
+NODE Toronto 43.65 -79.38
+ROUTER Seattle 47.61 -122.33
+NODE Honolulu 21.31 -157.86
+
+# the direct service has fewer hops but more delay
+EDGE London Singapore 236 40
+EDGE London Lisbon 26 100
+EDGE Lisbon Cairo 53 60
+EDGE London Stockholm 28 90
+EDGE London Warsaw 22 140
+EDGE Stockholm Warsaw 16 100
+EDGE Warsaw Istanbul 26 160
+EDGE Istanbul Cairo 21 90
+EDGE Istanbul Dubai 52 120
+EDGE Cairo Dubai 45 70
+EDGE Dubai Karachi 19 110
+EDGE Karachi Singapore 69 90
+EDGE Dubai Singapore 113 80
+EDGE Singapore Tokyo 72 100
+EDGE Tokyo Sydney 109 100
+EDGE Singapore Sydney 94 120
+
+# losing the cairo uplink isolates east africa
+EDGE Cairo Nairobi 61 60
+EDGE Nairobi CapeTown 59 50
+EDGE Lagos Dakar 40 70
+EDGE Lisbon Dakar 45 80
+EDGE Lagos Lisbon 68 60
+EDGE Dakar Recife 49 100
+EDGE Recife SaoPaulo 35 120
+EDGE SaoPaulo NewYork 122 100
+EDGE NewYork London 72 60
+EDGE NewYork Toronto 12 90
+EDGE Toronto Seattle 54 80
+EDGE NewYork Seattle 70 70
+EDGE Seattle Honolulu 63 65
+EDGE Honolulu Tokyo 93 50
