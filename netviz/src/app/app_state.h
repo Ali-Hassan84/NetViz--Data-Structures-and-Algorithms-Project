@@ -14,6 +14,10 @@ const int kMaxHighlightNodes = 3000;
 const int kMaxHighlightEdges = 20000;
 const int kMaxHops = 30;
 
+// the 100K scenario in the left panel matches netviz --synthetic 100000 42
+const int kDemoSyntheticNodes = 100000;
+const unsigned long long kDemoSyntheticSeed = 42ULL;
+
 struct SearchBox {
     bool active = false;
     char text[129] = {0};
@@ -120,6 +124,7 @@ bool AppLoadFile(AppState& s, const char* path);
 void AppLoadSynthetic(AppState& s, int nodes, unsigned long long seed);
 bool AppReload(AppState& s);
 void AppExample(AppState& s, int index);
+void AppSyntheticExample(AppState& s);
 
 void AppResetView(AppState& s);
 void AppFocus(AppState& s, const Node* node);

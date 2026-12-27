@@ -89,7 +89,7 @@ Press **S** to see [Kosaraju's groups](docs/strong.png). The 11 devices form **f
 
 | Action | Input |
 | --- | --- |
-| Choose an example | F2, F3, F4 or the left panel |
+| Choose an example | F2, F3, F4, F6 (100K synthetic) or the left panel |
 | Select source A and target B | Click A, then Shift + click B |
 | Search node IDs | / or Ctrl + F, Tab to switch A and B, Enter to choose |
 | Clear selection or close a panel | Esc |

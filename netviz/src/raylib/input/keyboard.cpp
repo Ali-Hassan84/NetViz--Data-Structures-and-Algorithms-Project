@@ -24,6 +24,7 @@ void HandleHotkeys(AppState& s) {
     if (IsKeyPressed(KEY_ESCAPE)) AppClearSelection(s);
     for (int i = 0; i < 3; ++i)
         if (IsKeyPressed(KEY_F2 + i)) AppExample(s, i);
+    if (IsKeyPressed(KEY_F6)) AppSyntheticExample(s);
     if (IsKeyPressed(KEY_Y)) AppSetMode(s, Mode::Yen);
     if (IsKeyPressed(KEY_E)) AppSetMode(s, Mode::Flow);
     if (IsKeyPressed(KEY_S)) AppSetMode(s, Mode::Strong);

@@ -2,14 +2,16 @@
 #include "ui.h"
 
 namespace ui {
-constexpr Color panel{14, 26, 42, 247}, edge{39, 59, 80, 255}, ink{230, 241, 255, 255};
-constexpr Color soft{147, 170, 197, 255}, mint{80, 235, 193, 255}, red{255, 105, 116, 255};
+// charcoal cards with grey type, a green accent for active items and red for warnings
+// mint keeps its old name but is now the green accent
+constexpr Color panel{30, 30, 33, 252}, edge{52, 52, 57, 255}, ink{222, 222, 224, 255};
+constexpr Color soft{144, 144, 150, 255}, mint{82, 206, 72, 255}, red{240, 72, 62, 255};
 constexpr Color gold{255, 192, 83, 255}, violet{211, 160, 255, 255};
 constexpr float width = 246;
 constexpr float margin = 18;
 constexpr float left = margin + 16;
 constexpr float inner = width - 32;
-constexpr float sideHeight = 578;
+constexpr float sideHeight = 611;
 
 enum Face { Regular, Medium, Mono };
 extern bool enabled;

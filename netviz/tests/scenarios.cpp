@@ -66,5 +66,13 @@ void TestScenarios() {
     CHECK(!s.path.found && !s.astar.found && !s.fewest.found);
     while (s.graph.nodes.size) AppDisableNode(s, s.graph.nodes.data[0]);
     CHECK(s.comps.count == 0 && s.forest.trees == 0 && !s.a && !s.b);
+
+    // the 100K button loads the same seeded network as --synthetic 100000 42
+    AppSyntheticExample(s);
+    CHECK(s.graph.nodes.size == kDemoSyntheticNodes && s.synthNodes == kDemoSyntheticNodes);
+    CHECK(s.synthSeed == kDemoSyntheticSeed && s.comps.count == 1 && s.largeMode);
+    CHECK(AppReload(s) && s.graph.nodes.size == kDemoSyntheticNodes);
+    AppExample(s, 0);
+    CHECK(s.synthNodes == 0 && s.graph.geo && s.path.found);
     AppShutdown(s);
 }

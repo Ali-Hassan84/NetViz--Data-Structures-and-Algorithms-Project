@@ -17,7 +17,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "No display available. Run make demo for the terminal reports.\n");
         return 1;
     }
-    SetWindowMinSize(1040, 660);
+    SetWindowMinSize(1040, 690);
     SetExitKey(KEY_NULL);
     if (argc == 1 && !FileExists("data/backbone.txt")) ChangeDirectory(GetApplicationDirectory());
     SetTargetFPS(60);

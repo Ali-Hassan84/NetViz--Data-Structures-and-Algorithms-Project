@@ -20,7 +20,7 @@ void Overlay(const AppState& s, float sw, float sh) {
                                  {"/ then Tab", "Search node IDs and switch A or B"},
                                  {"Drag / right drag", "Orbit / pan the view"},
                                  {"Scroll / F / Home", "Zoom / focus A / reset view"},
-                                 {"F2 / F3 / F4", "Global / campus / hospital scenarios"},
+                                 {"F2 / F3 / F4 / F6", "Global / campus / hospital / 100K nodes"},
                                  {"V / K / P / J", "Routes / Kruskal / Prim / Tarjan"},
                                  {"Y / E / S", "Yen / max flow and min cut / Kosaraju"},
                                  {"Space", "Cycle routes or toggle the widest path"},

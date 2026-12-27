@@ -90,6 +90,11 @@ void AppLoadSynthetic(AppState& s, int nodes, unsigned long long seed) {
     AppSetStatus(s, "Generated %d nodes (seed %llu) in %.0f ms", nodes, seed, report.loadMs);
 }
 
+void AppSyntheticExample(AppState& s) {
+    s.route = Route::Dijkstra;
+    AppLoadSynthetic(s, kDemoSyntheticNodes, kDemoSyntheticSeed);
+}
+
 bool AppReload(AppState& s) {
     if (s.synthNodes > 0) {
         AppLoadSynthetic(s, s.synthNodes, s.synthSeed);
